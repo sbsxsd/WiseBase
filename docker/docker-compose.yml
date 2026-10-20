@@ -1,0 +1,169 @@
+# WiseBase 本地开发中间件编排
+# 启动：docker compose -f docker/docker-compose.yml up -d
+# 停止：docker compose -f docker/docker-compose.yml down
+# 查看：docker compose -f docker/docker-compose.yml ps
+#
+# 说明：MySQL + Redis + RabbitMQ 为 M1 必需；Milvus/ES/MinIO 在 M1 第 2~3 周使用。
+# 内存紧张时可先只启动 mysql/redis/rabbitmq：
+#   docker compose -f docker/docker-compose.yml up -d mysql redis rabbitmq
+
+services:
+
+  mysql:
+    image: mysql:8.0
+    container_name: wisebase-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: wisebase
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+      - --max_connections=500
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # 首次启动自动执行建表脚本
+      - ../sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [wisebase-net]
+
+  redis:
+    image: redis:7-alpine
+    container_name: wisebase-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass ""
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [wisebase-net]
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: wisebase-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: admin
+      TZ: Asia/Shanghai
+    ports:
+      - "5672:5672"     # AMQP 协议端口
+      - "15672:15672"   # 管理台 http://localhost:15672
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    networks: [wisebase-net]
+
+  # ============ 以下为 M1 第 2~3 周使用，内存紧张时可暂不启动 ============
+
+  minio:
+    image: minio/minio:latest
+    container_name: wisebase-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # 控制台 http://localhost:9001
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    networks: [wisebase-net]
+
+  elasticsearch:
+    image: elasticsearch:8.13.4
+    container_name: wisebase-es
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - TZ=Asia/Shanghai
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -q '\"status\"'"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+    networks: [wisebase-net]
+
+  # Milvus 依赖 etcd（元数据）与 MinIO（对象存储），Standalone 单机模式
+  milvus-etcd:
+    image: quay.io/coreos/etcd:v3.5.5
+    container_name: wisebase-milvus-etcd
+    restart: unless-stopped
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    command: etcd -advertise-client-urls=http://127.0.0.1:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    volumes:
+      - etcd-data:/etcd
+    networks: [wisebase-net]
+
+  milvus:
+    image: milvusdb/milvus:v2.4.5
+    container_name: wisebase-milvus
+    restart: unless-stopped
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: milvus-etcd:2379
+      MINIO_ADDRESS: minio:9000
+    ports:
+      - "19530:19530"   # gRPC
+      - "9091:9091"     # 健康检查/metrics
+    volumes:
+      - milvus-data:/var/lib/milvus
+    depends_on:
+      - milvus-etcd
+      - minio
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+    networks: [wisebase-net]
+
+volumes:
+  mysql-data:
+  redis-data:
+  rabbitmq-data:
+  minio-data:
+  es-data:
+  etcd-data:
+  milvus-data:
+
+networks:
+  wisebase-net:
+    driver: bridge

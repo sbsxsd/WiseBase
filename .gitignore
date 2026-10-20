@@ -1,0 +1,28 @@
+target/
+*.class
+*.jar
+*.war
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+
+# 日志
+logs/
+*.log
+
+# 本地配置（含密钥，勿提交）
+**/application-local.yml
+**/application-*.local.yml
+.env
+
+# 系统
+.DS_Store
+Thumbs.db

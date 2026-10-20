@@ -1,0 +1,194 @@
+package com.wisebase.kb.service.impl;
+
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.wisebase.common.context.UserContext;
+import com.wisebase.common.exception.BusinessException;
+import com.wisebase.common.result.ErrorCode;
+import com.wisebase.common.result.PageResult;
+import com.wisebase.common.util.IdGenerator;
+import com.wisebase.kb.dto.ChunkVO;
+import com.wisebase.kb.dto.DocumentQuery;
+import com.wisebase.kb.dto.DocumentVO;
+import com.wisebase.kb.entity.KbChunk;
+import com.wisebase.kb.entity.KbDocument;
+import com.wisebase.kb.enums.DocStatus;
+import com.wisebase.kb.enums.DocType;
+import com.wisebase.kb.mapper.KbChunkMapper;
+import com.wisebase.kb.mapper.KbDocumentMapper;
+import com.wisebase.kb.service.DocumentProcessService;
+import com.wisebase.kb.service.DocumentService;
+import com.wisebase.kb.service.KnowledgeBaseService;
+import com.wisebase.kb.storage.MinioStorageService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 文档服务实现
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class DocumentServiceImpl implements DocumentService {
+
+    /** 对象 Key 中原始文件名的最大保留长度 */
+    private static final int MAX_NAME_IN_KEY = 100;
+
+    private final KbDocumentMapper documentMapper;
+    private final KbChunkMapper chunkMapper;
+    private final KnowledgeBaseService knowledgeBaseService;
+    private final MinioStorageService storageService;
+    private final DocumentProcessService documentProcessService;
+
+    @Override
+    public DocumentVO upload(Long kbId, MultipartFile file) {
+        knowledgeBaseService.requireOwned(kbId);
+
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "上传文件不能为空");
+        }
+        String originalFilename = StringUtils.hasText(file.getOriginalFilename())
+                ? file.getOriginalFilename() : "unnamed";
+        DocType docType = DocType.fromUploadFilename(originalFilename);
+        if (docType == null) {
+            throw new BusinessException(ErrorCode.DOC_TYPE_UNSUPPORTED,
+                    "暂不支持的文件类型，请上传 PDF / DOCX / Markdown / TXT / HTML 文件");
+        }
+
+        Long tenantId = currentTenantId();
+        String objectKey = buildObjectKey(tenantId, kbId, originalFilename);
+
+        // 1. 先落对象存储，成功后再写库，避免出现"有记录没文件"的脏数据
+        try (InputStream in = file.getInputStream()) {
+            storageService.upload(objectKey, in, file.getSize(), file.getContentType());
+        } catch (IOException e) {
+            throw new BusinessException(ErrorCode.FILE_STORAGE_ERROR, "读取上传文件失败：" + e.getMessage());
+        }
+
+        // 2. 落库为待处理状态
+        KbDocument document = new KbDocument();
+        document.setKbId(kbId);
+        document.setTenantId(tenantId);
+        document.setDocName(originalFilename);
+        document.setDocType(docType);
+        document.setObjectKey(objectKey);
+        document.setFileSize(file.getSize());
+        document.setStatus(DocStatus.UPLOADED);
+        document.setChunkCount(0);
+        document.setRetryCount(0);
+        document.setVersion(1);
+        documentMapper.insert(document);
+        knowledgeBaseService.changeDocCount(kbId, 1);
+
+        log.info("[文档] 上传成功 docId={}, kbId={}, type={}, size={}B",
+                document.getId(), kbId, docType.getValue(), file.getSize());
+
+        // 3. 触发解析切片（同步，第 5 周替换为 MQ 异步）
+        documentProcessService.process(document.getId());
+
+        return DocumentVO.from(documentMapper.selectById(document.getId()));
+    }
+
+    @Override
+    public PageResult<DocumentVO> page(Long kbId, DocumentQuery query) {
+        knowledgeBaseService.requireOwned(kbId);
+
+        Page<KbDocument> page = Page.of(query.getPageNum(), query.getPageSize());
+        IPage<KbDocument> result = documentMapper.selectPage(page,
+                Wrappers.<KbDocument>lambdaQuery()
+                        .eq(KbDocument::getKbId, kbId)
+                        .eq(query.getStatus() != null, KbDocument::getStatus, query.getStatus())
+                        .like(StringUtils.hasText(query.getKeyword()),
+                                KbDocument::getDocName, query.getKeyword())
+                        .orderByDesc(KbDocument::getCreateTime));
+
+        List<DocumentVO> records = result.getRecords().stream()
+                .map(DocumentVO::from)
+                .toList();
+        return PageResult.of(records, result.getTotal(), result.getCurrent(), result.getSize());
+    }
+
+    @Override
+    public List<ChunkVO> chunks(Long docId) {
+        requireOwned(docId);
+        return chunkMapper.selectList(Wrappers.<KbChunk>lambdaQuery()
+                        .eq(KbChunk::getDocId, docId)
+                        .orderByAsc(KbChunk::getSeq))
+                .stream()
+                .map(ChunkVO::from)
+                .toList();
+    }
+
+    @Override
+    public void retry(Long docId) {
+        KbDocument document = requireOwned(docId);
+        if (document.getStatus() != DocStatus.FAILED) {
+            throw new BusinessException(ErrorCode.DOC_STATUS_ILLEGAL,
+                    "仅处理失败的文档可以重试，当前状态：" + document.getStatus().getValue());
+        }
+        documentMapper.resetForRetry(docId);
+        log.info("[文档] 手动重试 docId={}", docId);
+        documentProcessService.process(docId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long docId) {
+        KbDocument document = requireOwned(docId);
+
+        // 顺序：先删切片（物理）→ 删对象 → 最后软删记录，任一步失败都可重试
+        chunkMapper.delete(Wrappers.<KbChunk>lambdaQuery().eq(KbChunk::getDocId, docId));
+        if (storageService.exists(document.getObjectKey())) {
+            storageService.delete(document.getObjectKey());
+        }
+        documentMapper.deleteById(docId);
+        knowledgeBaseService.changeDocCount(document.getKbId(), -1);
+
+        log.info("[文档] 删除成功 docId={}, kbId={}", docId, document.getKbId());
+    }
+
+    @Override
+    public KbDocument requireOwned(Long docId) {
+        if (docId == null) {
+            throw new BusinessException(ErrorCode.DOC_NOT_FOUND);
+        }
+        KbDocument document = documentMapper.selectById(docId);
+        if (document == null || !document.getTenantId().equals(currentTenantId())) {
+            throw new BusinessException(ErrorCode.DOC_NOT_FOUND);
+        }
+        return document;
+    }
+
+    /**
+     * 对象 Key：{tenantId}/{kbId}/{雪花ID}_{原始文件名}
+     * 带租户与知识库前缀，便于控制台按目录排查与按前缀批量清理。
+     */
+    private String buildObjectKey(Long tenantId, Long kbId, String originalFilename) {
+        String safeName = originalFilename.replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (safeName.length() > MAX_NAME_IN_KEY) {
+            // 超长名保留扩展名，截断主干，避免 objectKey 超长
+            int dot = safeName.lastIndexOf('.');
+            String ext = dot >= 0 ? safeName.substring(dot).toLowerCase(Locale.ROOT) : "";
+            safeName = safeName.substring(0, MAX_NAME_IN_KEY - ext.length()) + ext;
+        }
+        return tenantId + "/" + kbId + "/" + IdGenerator.nextIdStr() + "_" + safeName;
+    }
+
+    private Long currentTenantId() {
+        Long tenantId = UserContext.getTenantId();
+        if (tenantId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        return tenantId;
+    }
+}

@@ -1,0 +1,3 @@
+com.wisebase.common.config.CommonWebAutoConfiguration
+com.wisebase.common.config.WebAuthAutoConfiguration
+com.wisebase.common.config.MybatisPlusAutoConfiguration

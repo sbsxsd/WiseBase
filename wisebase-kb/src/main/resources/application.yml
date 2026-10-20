@@ -1,0 +1,66 @@
+server:
+  port: 8082
+  servlet:
+    encoding:
+      charset: UTF-8
+      # 强制在响应头声明 charset：Spring 6 默认返回 application/json（不带 charset），
+      # 浏览器/axios 会按 UTF-8 解析，但部分客户端（如 .NET/PowerShell）会退回 ISO-8859-1 导致中文乱码
+      force: true
+
+spring:
+  application:
+    name: wisebase-kb
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/wisebase?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:123456}
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      database: 0
+  servlet:
+    multipart:
+      # 单文件上限，需与前端提示保持一致
+      max-file-size: 50MB
+      max-request-size: 100MB
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    default-property-inclusion: non_null
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    # 开发期打印 SQL，上线前改为 NoLoggingImpl
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    db-config:
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+  # 枚举按 @EnumValue 标注的字段落库（DocStatus / DocType / SliceStrategyType）
+  type-enums-package: com.wisebase.kb.enums
+
+wisebase:
+  auth:
+    enabled: true
+    secret: ${WISEBASE_AUTH_SECRET:wisebase-dev-jwt-secret-key-please-change-32bytes}
+    expire-minutes: 720
+    exclude-paths:
+      - /api/kb/ping
+      - /error
+      - /actuator/**
+  minio:
+    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    access-key: ${MINIO_ACCESS_KEY:minioadmin}
+    secret-key: ${MINIO_SECRET_KEY:minioadmin}
+    bucket: ${MINIO_BUCKET:wisebase}
+    presign-expiry-seconds: 3600
+    auto-create-bucket: true
+    check-on-startup: true
+
+logging:
+  level:
+    com.wisebase: debug
