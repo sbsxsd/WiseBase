@@ -60,10 +60,37 @@ mysql -uroot -p123456 < sql/01_schema.sql
 ```
 其余中间件由 Docker 提供（本机 3306 被占用，故不启动 compose 中的 mysql 服务）：
 ```bash
-docker compose -f docker/docker-compose.yml up -d redis rabbitmq minio milvus-etcd milvus
+# 首次需先构建带 ik 中文分词插件的 ES 镜像（见 docker/es/Dockerfile）
+docker build -t wisebase-es:8.13.4 docker/es
+
+# 启动全部中间件
+docker compose -f docker/docker-compose.yml up -d redis rabbitmq minio milvus-etcd milvus elasticsearch
 ```
-> Elasticsearch 镜像较大（约 1.2G），国内拉取较慢，可单独拉取：
-> `docker pull docker.1panel.live/library/elasticsearch:8.13.4`
+
+**关于 ES 镜像**：官方 `elasticsearch` 镜像不含任何分词插件，ES 默认分词器对中文是逐字切分
+（"混合检索" → `混/合/检/索`），BM25 召回质量极差，因此自建了 `wisebase-es:8.13.4`。
+ik 插件从 INFINI Labs 国内镜像源下载（medcl 的 GitHub Release 在国内不可达），
+插件描述中 `elasticsearch.version=8.13.4` 与本镜像严格匹配。
+
+```bash
+# 校验插件已装入
+docker run --rm --entrypoint bin/elasticsearch-plugin wisebase-es:8.13.4 list
+# 校验分词效果
+curl -X POST "http://localhost:9200/_analyze" -H "Content-Type: application/json" \
+  -d '{"analyzer":"ik_max_word","text":"向量库按知识库分区"}'
+```
+
+**PowerShell 用户注意**：上面 curl 是 bash 语法，在 PowerShell 中 `\` 不是续行符、且 `curl` 是 `Invoke-WebRequest` 的别名（不认 `-H`/`-d`），直接粘贴会报错。请用：
+```powershell
+docker run --rm --entrypoint bin/elasticsearch-plugin wisebase-es:8.13.4 list
+$body = [System.Text.Encoding]::UTF8.GetBytes('{"analyzer":"ik_max_word","text":"向量库按知识库分区"}')
+$resp = Invoke-WebRequest -Method Post -Uri "http://localhost:9200/_analyze" -ContentType "application/json" -Body $body -UseBasicParsing
+([System.Text.Encoding]::UTF8.GetString($resp.RawContentStream.ToArray()) | ConvertFrom-Json).tokens.token -join ' / '
+```
+> 预期输出：`向量 / 库 / 按 / 知识库 / 知识 / 库 / 分区`
+> 必须用 `RawContentStream` 手动按 UTF-8 解码——ES 响应头不带 charset，
+> `Invoke-RestMethod` 会按 ISO-8859-1 解码导致中文乱码（不影响 ES 实际存储，仅显示问题）。
+> 索引阶段用 `ik_max_word`（细粒度、最大化召回），查询阶段用 `ik_smart`（粗粒度、更贴近语义）。
 
 **方式 B：全部走 Docker Compose**
 ```bash
@@ -113,11 +140,36 @@ mvn -pl wisebase-auth spring-boot:run
 
 ### 4. 验证接口
 
-**健康检查（免登录，kb 服务在 8082）**
+**健康检查（免登录，标准 actuator 端点）**
+```bash
+curl http://localhost:8081/actuator/health
+curl http://localhost:8082/actuator/health
+```
+返回 `status: UP` 以及各依赖组件明细，便于快速定位是哪个下游出问题：
+```json
+{"status":"UP","components":{
+  "db":{"status":"UP","details":{"database":"MySQL"}},
+  "redis":{"status":"UP","details":{"version":"7.4.11"}},
+  "diskSpace":{"status":"UP"},
+  "ping":{"status":"UP"}}}
+```
+
+**kb 服务连通性（业务接口，验证应用自身可用）**
 ```bash
 curl http://localhost:8082/api/kb/ping
 ```
-> 用户中心自身可访问 `/actuator/health`
+
+**服务管理脚本**
+```powershell
+# 一键冷启动（Docker 引擎 → 中间件 → 应用服务，重启电脑后用这个）
+powershell -ExecutionPolicy Bypass -File scripts\start-all.ps1
+# 只启动应用服务（中间件已在运行时用这个，更快）
+powershell -ExecutionPolicy Bypass -File scripts\start-services.ps1
+# 停止（仅停本项目 java 进程，中间件容器不受影响）
+powershell -ExecutionPolicy Bypass -File scripts\stop-services.ps1
+```
+> 排查服务是否存活，先看端口：`Test-NetConnection 127.0.0.1 -Port 8082 -InformationLevel Quiet`
+> 返回 `True` 说明进程在监听；返回 `False` 说明服务未启动，此时去看 `logs\{模块名}.out.log`。
 
 **注册**
 ```bash
@@ -218,6 +270,10 @@ UPLOADED → PARSING → SLICING → COMPLETED
 
 - **包结构**：`controller` / `service` / `service.impl` / `mapper` / `entity` / `dto` / `enums` / `config` / `storage` / `parser` / `slice`
 - **返回**：Controller 统一返回 `Result<T>`；分页直接返回 `PageResult<T>`（其已继承 `Result`，不要再套一层）
+- **HTTP 状态码约定**：
+  - 业务错误 → HTTP 200 + 响应体 `code`（如 1101 知识库不存在），便于前端统一处理
+  - 未登录 → 401；路径不存在 → 404；方法不支持 → 405；系统异常 → 500
+  - 不要给业务异常加 `@ResponseStatus`，否则会破坏上述前端契约
 - **异常**：可预期错误抛 `BusinessException`，不捕获后吞掉
 - **多租户**：所有业务查询必须带 `tenant_id` 条件，从 `UserContext.getTenantId()` 获取；
   越权访问一律按"资源不存在"返回，避免泄露他人数据的存在性

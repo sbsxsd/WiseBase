@@ -10,8 +10,11 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.http.HttpStatus;
 
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
@@ -76,18 +79,35 @@ public class GlobalExceptionHandler {
 
     /** 请求方法不支持 */
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    @ResponseStatus(HttpStatus.METHOD_NOT_ALLOWED)
     public Result<Void> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
         return Result.fail(ErrorCode.METHOD_NOT_ALLOWED, "请求方法不支持：" + e.getMethod());
     }
 
+    /**
+     * 静态资源/接口路径不存在。
+     *
+     * <p>必须单独处理：否则会落到下面的 Exception 兜底分支，被包成 HTTP 200 + code:500，
+     * 既污染日志（打完整堆栈），又会让未暴露的 actuator 端点看起来"可访问"，
+     * 干扰安全扫描与探针判断。
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public Result<Void> handleNoResourceFound(NoResourceFoundException e) {
+        log.warn("[资源不存在] {}", e.getResourcePath());
+        return Result.fail(ErrorCode.NOT_FOUND);
+    }
+
     /** 上传文件超过限制 */
     @ExceptionHandler(MaxUploadSizeExceededException.class)
+    @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
     public Result<Void> handleMaxUploadSize(MaxUploadSizeExceededException e) {
         return Result.fail(ErrorCode.REQUEST_TOO_LARGE);
     }
 
     /** 兜底：未预期异常，必须打完整堆栈便于排查 */
     @ExceptionHandler(Exception.class)
+    @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
     public Result<Void> handleException(Exception e) {
         log.error("[系统异常] 未捕获异常", e);
         return Result.fail(ErrorCode.SYSTEM_ERROR);

@@ -61,6 +61,17 @@ wisebase:
     auto-create-bucket: true
     check-on-startup: true
 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      # 开发期展示各组件明细（db/redis/minio 等）；生产建议改为 never
+      show-details: always
+  # MinIO 未纳入健康指标（非 Spring 管理的 bean），如需可自行实现 HealthIndicator
+
 logging:
   level:
     com.wisebase: debug

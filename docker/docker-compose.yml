@@ -94,7 +94,12 @@ services:
     networks: [wisebase-net]
 
   elasticsearch:
-    image: elasticsearch:8.13.4
+    # 基于官方镜像自建，额外安装 ik 中文分词插件（见 docker/es/Dockerfile）
+    # 首次使用需先构建：docker build -t wisebase-es:8.13.4 docker/es
+    build:
+      context: ./es
+      dockerfile: Dockerfile
+    image: wisebase-es:8.13.4
     container_name: wisebase-es
     restart: unless-stopped
     environment:
