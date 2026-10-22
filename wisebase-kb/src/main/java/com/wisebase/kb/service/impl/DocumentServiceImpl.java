@@ -21,6 +21,7 @@ import com.wisebase.kb.service.DocumentProcessService;
 import com.wisebase.kb.service.DocumentService;
 import com.wisebase.kb.service.KnowledgeBaseService;
 import com.wisebase.kb.storage.MinioStorageService;
+import com.wisebase.kb.vector.VectorCleaner;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -49,6 +50,7 @@ public class DocumentServiceImpl implements DocumentService {
     private final KnowledgeBaseService knowledgeBaseService;
     private final MinioStorageService storageService;
     private final DocumentProcessService documentProcessService;
+    private final VectorCleaner vectorCleaner;
 
     @Override
     public DocumentVO upload(Long kbId, MultipartFile file) {
@@ -146,7 +148,8 @@ public class DocumentServiceImpl implements DocumentService {
     public void delete(Long docId) {
         KbDocument document = requireOwned(docId);
 
-        // 顺序：先删切片（物理）→ 删对象 → 最后软删记录，任一步失败都可重试
+        // 顺序：先清向量索引（Milvus/ES，映射关系依赖 kb_chunk）→ 删切片（物理）→ 删对象 → 最后软删记录，任一步失败都可重试
+        vectorCleaner.cleanByDoc(docId);
         chunkMapper.delete(Wrappers.<KbChunk>lambdaQuery().eq(KbChunk::getDocId, docId));
         if (storageService.exists(document.getObjectKey())) {
             storageService.delete(document.getObjectKey());

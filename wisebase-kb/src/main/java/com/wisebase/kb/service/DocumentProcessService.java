@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.toolkit.Db;
 import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
 import com.wisebase.common.util.IdGenerator;
+import com.wisebase.kb.embedding.EmbeddingService;
 import com.wisebase.kb.entity.KbChunk;
 import com.wisebase.kb.entity.KbDocument;
 import com.wisebase.kb.entity.KnowledgeBase;
@@ -16,6 +17,9 @@ import com.wisebase.kb.parser.DocumentParser;
 import com.wisebase.kb.slice.SliceStrategyFactory;
 import com.wisebase.kb.slice.TextChunk;
 import com.wisebase.kb.storage.MinioStorageService;
+import com.wisebase.kb.vector.EsRepository;
+import com.wisebase.kb.vector.MilvusRepository;
+import com.wisebase.kb.vector.VectorCleaner;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -47,6 +51,10 @@ public class DocumentProcessService {
     private final MinioStorageService storageService;
     private final DocumentParser documentParser;
     private final SliceStrategyFactory sliceStrategyFactory;
+    private final VectorCleaner vectorCleaner;
+    private final EmbeddingService embeddingService;
+    private final MilvusRepository milvusRepository;
+    private final EsRepository esRepository;
 
     /**
      * 处理单个文档，全程更新状态机，异常统一转为 FAILED
@@ -59,8 +67,11 @@ public class DocumentProcessService {
             return;
         }
         try {
+            // 重跑场景：先清旧的三端索引数据（Milvus/ES），避免新旧切片并存导致检索重复命中
+            vectorCleaner.cleanByDoc(docId);
             String text = parse(document);
-            int chunkCount = sliceAndSave(document, text);
+            sliceAndSave(document, text);
+            int chunkCount = embedAndIndex(document);
             documentMapper.markCompleted(docId, chunkCount);
             log.info("[文档处理] 完成 docId={}, 切片数={}, 耗时={}ms",
                     docId, chunkCount, System.currentTimeMillis() - start);
@@ -122,6 +133,33 @@ public class DocumentProcessService {
         }
         Db.saveBatch(entities, BATCH_SIZE);
         return entities.size();
+    }
+
+    /** 阶段三：批量向量化 → 双写 Milvus 与 ES，返回切片数量 */
+    private int embedAndIndex(KbDocument document) {
+        documentMapper.updateStatus(document.getId(), DocStatus.EMBEDDING.getValue());
+        List<KbChunk> chunks = chunkMapper.selectList(Wrappers.<KbChunk>lambdaQuery()
+                .eq(KbChunk::getDocId, document.getId()).orderByAsc(KbChunk::getSeq));
+        if (chunks.isEmpty()) {
+            throw new BusinessException(ErrorCode.DOC_SLICE_FAILED, "切片数据缺失，无法向量化");
+        }
+
+        List<float[]> vectors = embeddingService.embedAll(
+                chunks.stream().map(KbChunk::getContent).toList());
+
+        documentMapper.updateStatus(document.getId(), DocStatus.INDEXING.getValue());
+        List<MilvusRepository.VectorRow> rows = new ArrayList<>(chunks.size());
+        List<EsRepository.EsChunkDoc> esDocs = new ArrayList<>(chunks.size());
+        for (int i = 0; i < chunks.size(); i++) {
+            KbChunk chunk = chunks.get(i);
+            rows.add(new MilvusRepository.VectorRow(chunk.getVectorId(), chunk.getId(),
+                    chunk.getKbId(), chunk.getTenantId(), vectors.get(i)));
+            esDocs.add(new EsRepository.EsChunkDoc(chunk.getId(), chunk.getDocId(),
+                    chunk.getKbId(), chunk.getTenantId(), chunk.getSeq(), chunk.getContent()));
+        }
+        milvusRepository.insert(rows);
+        esRepository.bulkIndex(esDocs);
+        return chunks.size();
     }
 
     /** fail_reason 字段长度 512 */

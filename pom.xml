@@ -25,15 +25,22 @@
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
-        <spring-boot.version>3.2.5</spring-boot.version>
+        <!-- 3.4.x：Spring AI 1.0.x 要求 Boot 3.4+，W3 起统一升级 -->
+        <spring-boot.version>3.4.5</spring-boot.version>
         <spring-cloud.version>2023.0.1</spring-cloud.version>
-        <mybatis-plus.version>3.5.5</mybatis-plus.version>
+        <!-- 3.5.9+ 起分页插件所需的 jsqlparser 拆分为独立模块，随版本同步升级 -->
+        <mybatis-plus.version>3.5.12</mybatis-plus.version>
         <mysql.version>8.3.0</mysql.version>
         <jjwt.version>0.12.5</jjwt.version>
         <knife4j.version>4.5.0</knife4j.version>
         <hutool.version>5.8.27</hutool.version>
         <minio.version>8.5.10</minio.version>
         <tika.version>2.9.2</tika.version>
+
+        <!-- W3 检索与 AI 层版本 -->
+        <spring-ai.version>1.0.0</spring-ai.version>
+        <milvus-sdk.version>2.4.5</milvus-sdk.version>
+        <elasticsearch.version>8.13.4</elasticsearch.version>
     </properties>
 
     <dependencyManagement>
@@ -51,6 +58,41 @@
                 <version>${spring-cloud.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+
+            <!-- Spring AI BOM：统一管理 AI 客户端依赖（W3 embedding / W4 chat / W9 function calling） -->
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-bom</artifactId>
+                <version>${spring-ai.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!--
+                ES 客户端版本对齐服务端 8.13.4（ik 插件镜像同版本）。
+                必须声明在 spring-boot-dependencies 导入之后，覆盖 BOM 默认管理的客户端版本。
+            -->
+            <dependency>
+                <groupId>co.elastic.clients</groupId>
+                <artifactId>elasticsearch-java</artifactId>
+                <version>${elasticsearch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.elasticsearch.client</groupId>
+                <artifactId>elasticsearch-rest-client</artifactId>
+                <version>${elasticsearch.version}</version>
+            </dependency>
+            <!-- Milvus 原生 SDK（V2 API），版本与 docker 服务端 v2.4.5 对齐 -->
+            <dependency>
+                <groupId>io.milvus</groupId>
+                <artifactId>milvus-sdk-java</artifactId>
+                <version>${milvus-sdk.version}</version>
+            </dependency>
+            <!-- MyBatis-Plus 3.5.9+ 将 jsqlparser 拆分为独立模块，分页插件运行必需 -->
+            <dependency>
+                <groupId>com.baomidou</groupId>
+                <artifactId>mybatis-plus-jsqlparser</artifactId>
+                <version>${mybatis-plus.version}</version>
             </dependency>
 
             <dependency>

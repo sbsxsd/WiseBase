@@ -32,6 +32,12 @@
             <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- MP 3.5.9+ 起分页插件类拆分到 jsqlparser 模块，需与上方 starter 同步引入 -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-jsqlparser</artifactId>
+            <optional>true</optional>
+        </dependency>
         <!-- 由使用方自行引入 mybatis-plus / mysql；common 只依赖 slf4j 供日志切面使用 -->
         <dependency>
             <groupId>org.projectlombok</groupId>

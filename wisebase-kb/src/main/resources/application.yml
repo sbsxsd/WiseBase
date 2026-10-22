@@ -20,6 +20,9 @@ spring:
       host: localhost
       port: 6379
       database: 0
+  elasticsearch:
+    # 复用 Boot 自动装配的 RestClient（EsConfig 基于它构建 ElasticsearchClient）
+    uris: ${ES_URIS:http://localhost:9200}
   servlet:
     multipart:
       # 单文件上限，需与前端提示保持一致
@@ -29,6 +32,18 @@ spring:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
     default-property-inclusion: non_null
+  ai:
+    openai:
+      # SiliconFlow 提供 OpenAI 兼容协议（/v1/embeddings、/v1/chat/completions）
+      base-url: ${AI_BASE_URL:https://api.siliconflow.cn}
+      api-key: ${SILICONFLOW_API_KEY:sk-please-set-siliconflow-api-key}
+      chat:
+        options:
+          # W4 RAG 使用；W7 多模型降级时由 model_config 表动态覆盖
+          model: ${AI_CHAT_MODEL:deepseek-ai/DeepSeek-V3}
+      embedding:
+        options:
+          model: ${AI_EMBEDDING_MODEL:BAAI/bge-m3}
 
 mybatis-plus:
   configuration:
@@ -60,6 +75,18 @@ wisebase:
     presign-expiry-seconds: 3600
     auto-create-bucket: true
     check-on-startup: true
+  # 向量化（W3）
+  embedding:
+    batch-size: 16
+    dimensions: 1024
+  # Milvus 向量库（W3，MilvusProperties/MilvusConfig 随后接入）
+  milvus:
+    host: ${MILVUS_HOST:localhost}
+    port: 19530
+    collection: kb_chunk_vector
+  # Elasticsearch（W3，连接复用 spring.elasticsearch.uris，这里只管索引名）
+  es:
+    index-name: kb_chunk_bm25
 
 management:
   endpoints:

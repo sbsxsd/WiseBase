@@ -13,7 +13,7 @@
 |---|---|---|
 | **M1-W1** | 脚手架、公共基建、注册登录、Docker 中间件、建表 SQL | ✅ 已完成 |
 | **M1-W2** | 知识库/文档 CRUD、MinIO 上传、Tika 解析、切片落库 | ✅ 已完成 |
-| M1-W3 | 向量化入库（Milvus）、BM25 索引（ES）、检索接口 | ⬜ 待开发 |
+| **M1-W3** | 向量化入库（Milvus）、BM25 索引（ES）、混合检索（RRF） | ✅ 已完成 |
 | M1-W4 | RAG 问答链路、SSE 流式、会话管理、引用溯源 | ⬜ 待开发 |
 | M2 | MQ 异步管道、混合检索调优、微服务拆分、多租户隔离 | ⬜ 待开发 |
 | M3 | Function Calling、MCP Server、定时简报、上线部署、压测 | ⬜ 待开发 |
@@ -22,9 +22,9 @@
 
 ## 技术栈
 
-**后端**：Spring Boot 3.2.5 / JDK 17 / MyBatis-Plus 3.5.5 / MySQL 8 / Redis 7 / RabbitMQ 3.13
-**AI 层**：Spring AI / BGE-M3（Embedding）/ BGE-Reranker（重排）/ DeepSeek & GLM（主备降级）
-**检索**：Milvus 2.4（向量）/ Elasticsearch 8（BM25 全文）
+**后端**：Spring Boot 3.4.5 / JDK 17 / MyBatis-Plus 3.5.12 / MySQL 8 / Redis 7 / RabbitMQ 3.13
+**AI 层**：Spring AI 1.0.0（OpenAI 兼容协议接 SiliconFlow）/ BGE-M3（Embedding，1024 维）/ DeepSeek-V3（对话，W4 接入）
+**检索**：Milvus 2.4.5（向量）/ Elasticsearch 8.13.4（BM25 全文，ik 中文分词）
 **其他**：MinIO（对象存储）/ XXL-JOB（定时任务）/ Docker / Nginx
 
 ## 模块结构
@@ -38,7 +38,9 @@ WiseBase/
 │   ├── controller/  service/  mapper/  entity/  dto/  enums/
 │   ├── storage/                # MinIO 对象存储封装
 │   ├── parser/                 # Tika 文档解析
-│   └── slice/                  # 切片策略（接口 + 递归/定长实现 + 工厂）
+│   ├── slice/                  # 切片策略（接口 + 递归/定长实现 + 工厂）
+│   ├── embedding/              # BGE-M3 向量化（Spring AI，分批 + L2 归一化）
+│   └── vector/                 # MilvusRepository / EsRepository / VectorCleaner 三端清理
 ├── wisebase-chat/              # 对话服务（:8083）：会话/RAG/SSE/溯源
 ├── wisebase-agent/             # Agent 服务（:8084）：FunctionCall/简报/MCP
 ├── docker/docker-compose.yml   # 中间件一键编排
@@ -253,18 +255,49 @@ curl -X POST http://localhost:8082/api/kb/1/documents \
   -F "file=@/path/to/doc.pdf"
 ```
 
-**文档处理状态机（第 2 周为同步执行）**
+**文档处理状态机（同步管道，五阶段）**
 ```
-UPLOADED → PARSING → SLICING → COMPLETED
-                              ↘ FAILED（记录 fail_reason，可调重试接口）
+UPLOADED → PARSING → SLICING → EMBEDDING → INDEXING → COMPLETED
+                                                    ↘ FAILED（记录 fail_reason，可调重试接口）
 ```
-> 第 5 周会替换为 RabbitMQ 异步管道（parse / slice / embed 三段队列），
-> 并补上 EMBEDDING / INDEXING 两个状态。
+> 第 5 周会替换为 RabbitMQ 异步管道（parse / slice / embed 三段队列），状态机不变。
 
 **切片策略**：`RECURSIVE`（默认，递归降级 + 相邻合并 + 重叠）/ `FIXED`（定长滑窗）。
 `SEMANTIC` 为第 6 周计划项，当前调用会返回明确的"暂不支持"提示而非静默降级。
 
 **对象存储 Key 约定**：`{tenantId}/{kbId}/{雪花ID}_{原文件名}`，便于按前缀排查与批量清理。
+
+## 向量化与混合检索（M1-W3）
+
+**配置**：向量能力依赖 SiliconFlow（OpenAI 兼容协议）。启动 kb 服务前设置环境变量：
+```powershell
+$env:SILICONFLOW_API_KEY = "sk-xxxx"   # 未设置时管道会在 EMBEDDING 阶段以 1203 失败
+```
+其他可覆盖项：`AI_BASE_URL`（默认 https://api.siliconflow.cn）、`AI_EMBEDDING_MODEL`（默认 BAAI/bge-m3）、
+`MILVUS_HOST`、`ES_URIS`（默认 http://localhost:9200）。
+
+**入库管道**（`DocumentProcessService`，同步执行）：
+1. **重跑清理**：处理前先清该文档在 Milvus/ES 的旧索引（`VectorCleaner`，必须在删 MySQL 切片前调用——vector_id/chunk_id 的映射以 kb_chunk 为唯一来源）
+2. **解析 → 切片落库**（切片时即生成 vector_id 雪花主键）
+3. **EMBEDDING**：切片内容分批（16 条/批）调 BGE-M3，返回后 L2 归一化（归一化后 IP 内积等价余弦）
+4. **INDEXING**：双写 Milvus（HNSW/IP，kb_id 作 partition_key 自动分区）与 ES（`kb_chunk_bm25`，_id = chunk_id，ik_max_word 索引 / ik_smart 查询）
+
+**三端一致性**：删除/重跑文档时顺序为「清 Milvus+ES → 删 kb_chunk → 删 MinIO 对象 → 软删记录」，
+任一索引端清理失败即终止，避免新旧切片并存导致检索重复命中。
+
+**混合检索**（`POST /api/search`）：
+- 双路召回：Milvus ANN（ef=128）+ ES BM25（match 走 ik_smart）
+- RRF 融合：`score = Σ 1/(60 + rank)`，只依赖排名不依赖原始分数量纲，双路同时命中的切片自然靠前
+- 回表补全：按 chunk_id 批量查 MySQL 组装内容与文档名；两路任一失败整体失败（错误码 1211/1203/1204）
+
+```bash
+curl -X POST http://localhost:8082/api/search \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"kbId":4,"query":"混合检索是什么","topK":5}'
+```
+
+**存量文档补索引**：W3 之前入库的文档没有索引数据，检索不到。重新上传（或删除后重传）即可走完整管道；
+已有 COMPLETED 文档的「原地重建索引」能力待第 5 周 MQ 管道一并实现。
 
 ## 开发约定
 
@@ -284,8 +317,8 @@ UPLOADED → PARSING → SLICING → COMPLETED
   `Name for argument of type [...] not specified`
 - **分支**：`main` 主干 / `feat-xxx` 功能分支，按周合并
 
-## 下一步（M1 第 3 周）
-1. 接入 Embedding 模型（BGE-M3），切片批量向量化
-2. Milvus Collection 创建与写入，向量检索接口
-3. Elasticsearch `ik` 分词索引，BM25 关键词召回
-4. RRF 融合 + Rerank 重排，`/api/search` 检索调试接口（返回各阶段分数）
+## 下一步（M1 第 4 周：RAG 问答链路）
+1. 会话与消息表、`/api/chat` 接口（wisebase-chat 模块启动）
+2. 混合检索作为上下文召回源，拼 Prompt + 引用溯源（answer 关联 chunk_id）
+3. DeepSeek 对话接入（复用 spring-ai-openai），SSE 流式输出
+4. 前端会话 UI 联调、引用高亮
