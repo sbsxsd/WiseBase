@@ -50,6 +50,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
+        <!-- 消息队列：文档处理三段式异步管道（W5），含延迟重试与死信 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
         <!-- 对象存储：原始文档落盘 -->
         <dependency>
             <groupId>io.minio</groupId>

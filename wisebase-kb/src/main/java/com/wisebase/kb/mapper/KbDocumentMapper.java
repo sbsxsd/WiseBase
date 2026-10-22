@@ -21,6 +21,16 @@ public interface KbDocumentMapper extends BaseMapper<KbDocument> {
             + "WHERE id = #{docId} AND deleted = 0")
     int updateStatus(@Param("docId") Long docId, @Param("status") String status);
 
+    /**
+     * CAS 状态流转（W5 消费幂等核心）：
+     * 仅当文档处于「阶段入口态 或 本阶段运行态（重试场景）」之一时才更新，返回 0 行即视为
+     * 重复投递 / 非法流转 / 状态已推进，消费者直接 ACK 丢弃，实现数据库层面的幂等。
+     */
+    @Update("UPDATE kb_document SET status = #{target}, fail_reason = NULL, update_time = NOW() "
+            + "WHERE id = #{docId} AND deleted = 0 AND status IN (#{initial}, #{running})")
+    int casUpdateStatus(@Param("docId") Long docId, @Param("target") String target,
+                        @Param("initial") String initial, @Param("running") String running);
+
     /** 处理完成，回填切片数量 */
     @Update("UPDATE kb_document SET status = 'COMPLETED', chunk_count = #{chunkCount}, "
             + "fail_reason = NULL, update_time = NOW() WHERE id = #{docId} AND deleted = 0")

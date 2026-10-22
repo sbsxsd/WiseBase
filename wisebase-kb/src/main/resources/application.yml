@@ -20,6 +20,12 @@ spring:
       host: localhost
       port: 6379
       database: 0
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:admin}
+    password: ${RABBITMQ_PASSWORD:admin}
+    virtual-host: /
   elasticsearch:
     # 复用 Boot 自动装配的 RestClient（EsConfig 基于它构建 ElasticsearchClient）
     uris: ${ES_URIS:http://localhost:9200}
@@ -87,6 +93,12 @@ wisebase:
   # Elasticsearch（W3，连接复用 spring.elasticsearch.uris，这里只管索引名）
   es:
     index-name: kb_chunk_bm25
+  # 文档处理 MQ 管道（W5）
+  mq:
+    # 重试间隔 = 重试队列 TTL（毫秒），到期后经 DLX 回到业务队列重新消费
+    retry-interval-ms: 30000
+    # 首次失败后的最大自动重试次数，耗尽后进死信队列统一落 FAILED
+    max-retry: 3
 
 management:
   endpoints:

@@ -15,7 +15,8 @@
 | **M1-W2** | 知识库/文档 CRUD、MinIO 上传、Tika 解析、切片落库 | ✅ 已完成 |
 | **M1-W3** | 向量化入库（Milvus）、BM25 索引（ES）、混合检索（RRF） | ✅ 已完成 |
 | **M1-W4** | RAG 问答链路、SSE 流式、会话管理、引用溯源 | ✅ 已完成 |
-| M2 | MQ 异步管道、混合检索调优、微服务拆分、多租户隔离 | ⬜ 待开发 |
+| **M2-W5** | RabbitMQ 三段式异步管道、幂等消费、延迟重试、死信、手动重试 | ✅ 已完成 |
+| M2 | 混合检索调优（Rerank/Query改写/评测集）、微服务拆分、多租户隔离 | ⬜ 待开发 |
 | M3 | Function Calling、MCP Server、定时简报、上线部署、压测 | ⬜ 待开发 |
 
 > 完整设计与迭代计划见上级目录 `WiseBase项目设计文档.md`
@@ -40,7 +41,8 @@ WiseBase/
 │   ├── parser/                 # Tika 文档解析
 │   ├── slice/                  # 切片策略（接口 + 递归/定长实现 + 工厂）
 │   ├── embedding/              # BGE-M3 向量化（Spring AI，分批 + L2 归一化）
-│   └── vector/                 # MilvusRepository / EsRepository / VectorCleaner 三端清理
+│   ├── vector/                 # MilvusRepository / EsRepository / VectorCleaner 三端清理
+│   └── mq/                     # 文档管道（W5）：三段式消费者/延迟重试/死信/消息发送器
 ├── wisebase-chat/              # 对话服务（:8083）：会话/RAG/SSE/溯源
 ├── wisebase-agent/             # Agent 服务（:8084）：FunctionCall/简报/MCP
 ├── docker/docker-compose.yml   # 中间件一键编排
@@ -335,6 +337,32 @@ SSE 推送 → 流结束异步落库（refs JSON + Token 估算 + 首 Token/总�
 Rerank 重排（W6）、模型主备降级（W7）、Token 真实计量（流式为估算值，W7 接 Redis 计量）、
 SSE 心跳保活（本机开发无需，部署 Nginx 后补）。
 
+## MQ 异步文档管道（M2-W5）
+
+上传接口不再同步处理文档：落 MinIO + 建库记录后向 RabbitMQ 投递消息**立即返回**（实测 3.9MB 文件 354ms 返回，状态 `UPLOADED`），
+解析/切片/索引由消费者异步完成，前端轮询文档状态即可。大文件上传不再阻塞 HTTP 线程。
+
+```
+上传/手动重试 ──doc.parse──▶ kb.doc.parse   ──▶ PARSING：MinIO 下载 + Tika 抽取（纯文本存派生对象）
+                ──doc.slice──▶ kb.doc.slice  ──▶ SLICING：清旧向量/旧切片 + 切片批量落库
+                ──doc.index──▶ kb.doc.index  ──▶ EMBEDDING → INDEXING → COMPLETED
+
+消费失败 ──▶ kb.doc.{stage}.retry（TTL 30s）──到期──▶ 死信交换机按固定 DLK 回业务队列（最多 3 次）
+重试耗尽 ──▶ kb.doc.dlx ──▶ kb.doc.dlq ──▶ 统一落 FAILED + failReason（"重试 3 次后失败[doc.index]：..."）
+```
+
+**消费幂等（无去重表）**：Mapper 提供 CAS 状态流转 `UPDATE ... WHERE status IN (阶段入口态, 本阶段运行态)`，
+返回 0 行即重复投递/非法流转，消费者直接 ACK 丢弃。「运行态也在白名单」是重试链路的关键——
+失败后文档停留在本阶段状态，30s 后重试消息必须能再次进入。
+
+**消息只带 docId**：消费者从 DB 反查文档，天然容忍消息在途期间文档被删除（已验证：上传后立即删除，消息被优雅丢弃、队列无残留）。
+
+**失败链路实测**：无效 API Key 注入 → EMBEDDING 停留 92s（3 次重试 × 30s）→ 死信落 FAILED，
+failReason 完整记录阶段与原因；恢复 Key 后手动重试 `POST /api/documents/{id}/retry` → 4.3s 回到 COMPLETED。
+
+**W5 刻意简化**（后续迭代补齐）：重试间隔固定 30s（可做指数退避）、Publisher Confirm 发布确认（当前仅在投递异常时降级落 FAILED）、
+非确定性/确定性错误分类重试（当前统一重试 3 次）、文档状态可视化前端（W6+）。
+
 ## 开发约定
 
 - **包结构**：`controller` / `service` / `service.impl` / `mapper` / `entity` / `dto` / `enums` / `config` / `storage` / `parser` / `slice`
@@ -353,8 +381,8 @@ SSE 心跳保活（本机开发无需，部署 Nginx 后补）。
   `Name for argument of type [...] not specified`
 - **分支**：`main` 主干 / `feat-xxx` 功能分支，按周合并
 
-## 下一步（M2 第 5 周：MQ 异步管道）
-1. RabbitMQ 三段式解析管道（parse / slice / embed 队列），上传接口改异步立即返回
-2. 幂等消费 + 重试 + 死信队列 + 手动重试接口
-3. COMPLETED 文档原地重建索引（存量补索引进场）
-4. 大文件上传不阻塞验证、失败可重试验收
+## 下一步（M2 第 6 周：检索调优）
+1. 语义切片策略（SEMANTIC 补齐实现）
+2. RRF 融合 + BGE-Rerank 重排
+3. Query 改写（多轮指代消解）
+4. 自建 50 条评测集，出检索优化前后对比数据；检索调试页可见各阶段分数

@@ -17,6 +17,7 @@ import com.wisebase.kb.enums.DocStatus;
 import com.wisebase.kb.enums.DocType;
 import com.wisebase.kb.mapper.KbChunkMapper;
 import com.wisebase.kb.mapper.KbDocumentMapper;
+import com.wisebase.kb.mq.DocMessageSender;
 import com.wisebase.kb.service.DocumentProcessService;
 import com.wisebase.kb.service.DocumentService;
 import com.wisebase.kb.service.KnowledgeBaseService;
@@ -49,8 +50,8 @@ public class DocumentServiceImpl implements DocumentService {
     private final KbChunkMapper chunkMapper;
     private final KnowledgeBaseService knowledgeBaseService;
     private final MinioStorageService storageService;
-    private final DocumentProcessService documentProcessService;
     private final VectorCleaner vectorCleaner;
+    private final DocMessageSender docMessageSender;
 
     @Override
     public DocumentVO upload(Long kbId, MultipartFile file) {
@@ -95,8 +96,14 @@ public class DocumentServiceImpl implements DocumentService {
         log.info("[文档] 上传成功 docId={}, kbId={}, type={}, size={}B",
                 document.getId(), kbId, docType.getValue(), file.getSize());
 
-        // 3. 触发解析切片（同步，第 5 周替换为 MQ 异步）
-        documentProcessService.process(document.getId());
+        // 3. 投递解析任务后立即返回（W5 异步管道）：解析→切片→索引由消费者完成，
+        //    前端轮询文档状态直至 COMPLETED。投递失败（Broker 不可用）则落 FAILED，可手动重试
+        try {
+            docMessageSender.sendParse(document.getId());
+        } catch (Exception e) {
+            log.error("[文档] 解析任务投递失败 docId={}", document.getId(), e);
+            documentMapper.markFailed(document.getId(), "解析任务投递失败：" + e.getMessage());
+        }
 
         return DocumentVO.from(documentMapper.selectById(document.getId()));
     }
@@ -139,8 +146,15 @@ public class DocumentServiceImpl implements DocumentService {
                     "仅处理失败的文档可以重试，当前状态：" + document.getStatus().getValue());
         }
         documentMapper.resetForRetry(docId);
-        log.info("[文档] 手动重试 docId={}", docId);
-        documentProcessService.process(docId);
+        log.info("[文档] 手动重试，重新投递解析任务 docId={}", docId);
+        try {
+            docMessageSender.sendParse(docId);
+        } catch (Exception e) {
+            // 投递失败回滚为 FAILED，避免文档停留在无消息可消费的 UPLOADED 假等状态
+            log.error("[文档] 重试任务投递失败 docId={}", docId, e);
+            documentMapper.markFailed(docId, "重试任务投递失败：" + e.getMessage());
+            throw new BusinessException(ErrorCode.FILE_STORAGE_ERROR, "任务投递失败，请稍后重试");
+        }
     }
 
     @Override
@@ -154,6 +168,8 @@ public class DocumentServiceImpl implements DocumentService {
         if (storageService.exists(document.getObjectKey())) {
             storageService.delete(document.getObjectKey());
         }
+        // 解析阶段的纯文本派生对象（W5 三段式管道的段间载体），不存在时删除无副作用
+        storageService.delete(DocumentProcessService.derivedKey(document.getObjectKey()));
         documentMapper.deleteById(docId);
         knowledgeBaseService.changeDocCount(document.getKbId(), -1);
 

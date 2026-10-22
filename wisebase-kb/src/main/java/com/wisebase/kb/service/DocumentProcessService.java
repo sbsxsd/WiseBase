@@ -24,18 +24,28 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 文档处理流水线：下载 → 解析 → 切片 → 落库。
+ * 文档处理流水线（W5 三段式）：下载解析 → 切片落库 → 向量化+索引。
  *
- * <p>第 2 周为同步执行（Controller 上传后直接调用）。
- * 第 5 周会替换为 RabbitMQ 异步三段式管道（parse / slice / embed 队列），
- * 届时本类的三个阶段方法将被消息消费者调用，业务逻辑本身不变 —— 这是刻意留出的接缝。
+ * <p>三个 stage 方法由 MQ 消费者按序调用，段间通过消息衔接：
+ * <pre>
+ * parseStage  : CAS(UPLOADED|PARSING → PARSING)     下载原文 + Tika 抽取 + 纯文本存 MinIO 派生对象
+ * sliceStage  : CAS(PARSING|SLICING → SLICING)      取纯文本 + 切片 + 清旧向量/旧切片 + 批量落库
+ * indexStage  : CAS(SLICING|EMBEDDING → EMBEDDING)  向量化 + 双写 Milvus/ES + COMPLETED
+ * </pre>
  *
- * <p>本方法不抛异常：失败信息落库为 FAILED 状态 + fail_reason，由前端展示、用户手动重试。
+ * <p>幂等说明：CAS 返回 0 行表示状态不符（重复投递/已推进/文档已删），stage 返回 false，
+ * 消费者直接 ACK 丢弃——「运行态也在 CAS 白名单里」是重试场景的关键：
+ * 失败后文档停留在本阶段状态，30s 后重试消息回来必须能再次进入。
+ *
+ * <p>stage 方法抛出的异常由消费者统一处理（自动重试 → 死信落 FAILED），
+ * 方法内部只负责推进状态机与业务数据。
  */
 @Slf4j
 @Service
@@ -44,6 +54,9 @@ public class DocumentProcessService {
 
     /** 批量插入切片的分批大小 */
     private static final int BATCH_SIZE = 500;
+
+    /** 解析出的纯文本派生对象后缀（与原始文档对象同目录，删除文档时一并清理） */
+    public static final String EXTRACTED_SUFFIX = ".extracted.txt";
 
     private final KbDocumentMapper documentMapper;
     private final KbChunkMapper chunkMapper;
@@ -57,34 +70,19 @@ public class DocumentProcessService {
     private final EsRepository esRepository;
 
     /**
-     * 处理单个文档，全程更新状态机，异常统一转为 FAILED
+     * 阶段一：解析。CAS 通过后下载原文并 Tika 抽取纯文本，落 MinIO 派生对象供下一段使用。
+     *
+     * @return false = 幂等拒绝（文档不存在/已删除/状态不符），消费者应直接丢弃
      */
-    public void process(Long docId) {
-        long start = System.currentTimeMillis();
-        KbDocument document = documentMapper.selectById(docId);
+    public boolean parseStage(Long docId) {
+        KbDocument document = requireDocument(docId);
         if (document == null) {
-            log.warn("[文档处理] 文档不存在，跳过 docId={}", docId);
-            return;
+            return false;
         }
-        try {
-            // 重跑场景：先清旧的三端索引数据（Milvus/ES），避免新旧切片并存导致检索重复命中
-            vectorCleaner.cleanByDoc(docId);
-            String text = parse(document);
-            sliceAndSave(document, text);
-            int chunkCount = embedAndIndex(document);
-            documentMapper.markCompleted(docId, chunkCount);
-            log.info("[文档处理] 完成 docId={}, 切片数={}, 耗时={}ms",
-                    docId, chunkCount, System.currentTimeMillis() - start);
-        } catch (Exception e) {
-            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            documentMapper.markFailed(docId, truncate(reason));
-            log.error("[文档处理] 失败 docId={}, 原因={}", docId, reason, e);
+        if (documentMapper.casUpdateStatus(docId, DocStatus.PARSING.getValue(),
+                DocStatus.UPLOADED.getValue(), DocStatus.PARSING.getValue()) == 0) {
+            return false;
         }
-    }
-
-    /** 阶段一：从对象存储取回原文并抽取纯文本 */
-    private String parse(KbDocument document) {
-        documentMapper.updateStatus(document.getId(), DocStatus.PARSING.getValue());
         String text;
         try (InputStream in = storageService.download(document.getObjectKey())) {
             text = documentParser.parse(in);
@@ -96,26 +94,42 @@ public class DocumentProcessService {
         if (text == null || text.isBlank()) {
             throw new BusinessException(ErrorCode.DOC_PARSE_FAILED, "未从文档中解析出任何文本内容");
         }
-        return text;
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        storageService.upload(derivedKey(document.getObjectKey()),
+                new ByteArrayInputStream(bytes), bytes.length, "text/plain");
+        log.info("[管道] 解析完成 docId={}, 抽取 {} 字符", docId, text.length());
+        return true;
     }
 
-    /** 阶段二：按知识库配置切片并批量落库，返回切片数量 */
-    private int sliceAndSave(KbDocument document, String text) {
-        documentMapper.updateStatus(document.getId(), DocStatus.SLICING.getValue());
+    /**
+     * 阶段二：切片。取回纯文本，按知识库配置切片并批量落库。
+     * 重跑场景先清旧的三端索引数据（Milvus/ES 依赖 chunk 映射，必须在删 chunk 之前）。
+     */
+    public boolean sliceStage(Long docId) {
+        KbDocument document = requireDocument(docId);
+        if (document == null) {
+            return false;
+        }
+        if (documentMapper.casUpdateStatus(docId, DocStatus.SLICING.getValue(),
+                DocStatus.PARSING.getValue(), DocStatus.SLICING.getValue()) == 0) {
+            return false;
+        }
 
         KnowledgeBase kb = knowledgeBaseMapper.selectById(document.getKbId());
         if (kb == null) {
             throw new BusinessException(ErrorCode.KB_NOT_FOUND);
         }
 
+        // 重试场景：清掉上次可能残留的向量/索引与旧切片，保证不产生重复数据
+        vectorCleaner.cleanByDoc(docId);
+        chunkMapper.delete(Wrappers.<KbChunk>lambdaQuery().eq(KbChunk::getDocId, docId));
+
+        String text = downloadExtracted(document.getObjectKey());
         List<TextChunk> chunks = sliceStrategyFactory.get(kb.getSliceStrategy())
                 .slice(text, kb.getSliceSize(), kb.getSliceOverlap());
         if (chunks.isEmpty()) {
             throw new BusinessException(ErrorCode.DOC_SLICE_FAILED, "切片结果为空");
         }
-
-        // 重试场景：先物理清掉该文档的旧切片，保证不产生重复数据
-        chunkMapper.delete(Wrappers.<KbChunk>lambdaQuery().eq(KbChunk::getDocId, document.getId()));
 
         List<KbChunk> entities = new ArrayList<>(chunks.size());
         for (TextChunk chunk : chunks) {
@@ -126,20 +140,31 @@ public class DocumentProcessService {
             entity.setSeq(chunk.seq());
             entity.setContent(chunk.content());
             entity.setTokenCount(chunk.tokenCount());
-            // 向量主键在切片时即确定，第 3 周写 Milvus 时直接复用，避免回表更新
+            // 向量主键在切片时即确定，索引阶段写 Milvus 时直接复用，避免回表更新
             entity.setVectorId(IdGenerator.nextIdStr());
             entity.setVersion(document.getVersion());
             entities.add(entity);
         }
         Db.saveBatch(entities, BATCH_SIZE);
-        return entities.size();
+        log.info("[管道] 切片完成 docId={}, 切片数={}", docId, entities.size());
+        return true;
     }
 
-    /** 阶段三：批量向量化 → 双写 Milvus 与 ES，返回切片数量 */
-    private int embedAndIndex(KbDocument document) {
-        documentMapper.updateStatus(document.getId(), DocStatus.EMBEDDING.getValue());
+    /**
+     * 阶段三：索引。批量向量化 → 双写 Milvus 与 ES → COMPLETED。
+     */
+    public boolean indexStage(Long docId) {
+        KbDocument document = requireDocument(docId);
+        if (document == null) {
+            return false;
+        }
+        if (documentMapper.casUpdateStatus(docId, DocStatus.EMBEDDING.getValue(),
+                DocStatus.SLICING.getValue(), DocStatus.EMBEDDING.getValue()) == 0) {
+            return false;
+        }
+
         List<KbChunk> chunks = chunkMapper.selectList(Wrappers.<KbChunk>lambdaQuery()
-                .eq(KbChunk::getDocId, document.getId()).orderByAsc(KbChunk::getSeq));
+                .eq(KbChunk::getDocId, docId).orderByAsc(KbChunk::getSeq));
         if (chunks.isEmpty()) {
             throw new BusinessException(ErrorCode.DOC_SLICE_FAILED, "切片数据缺失，无法向量化");
         }
@@ -147,7 +172,7 @@ public class DocumentProcessService {
         List<float[]> vectors = embeddingService.embedAll(
                 chunks.stream().map(KbChunk::getContent).toList());
 
-        documentMapper.updateStatus(document.getId(), DocStatus.INDEXING.getValue());
+        documentMapper.updateStatus(docId, DocStatus.INDEXING.getValue());
         List<MilvusRepository.VectorRow> rows = new ArrayList<>(chunks.size());
         List<EsRepository.EsChunkDoc> esDocs = new ArrayList<>(chunks.size());
         for (int i = 0; i < chunks.size(); i++) {
@@ -159,11 +184,33 @@ public class DocumentProcessService {
         }
         milvusRepository.insert(rows);
         esRepository.bulkIndex(esDocs);
-        return chunks.size();
+        documentMapper.markCompleted(docId, chunks.size());
+        log.info("[管道] 索引完成 docId={}, 切片数={}", docId, chunks.size());
+        return true;
     }
 
-    /** fail_reason 字段长度 512 */
-    private String truncate(String reason) {
-        return reason.length() <= 500 ? reason : reason.substring(0, 500);
+    /** 逻辑删除过滤由 MP 全局配置自动附加：查不到即已删除/不存在 */
+    private KbDocument requireDocument(Long docId) {
+        KbDocument document = documentMapper.selectById(docId);
+        if (document == null) {
+            log.info("[管道] 文档不存在或已删除，任务丢弃 docId={}", docId);
+        }
+        return document;
+    }
+
+    /** 取回解析阶段的纯文本派生对象 */
+    private String downloadExtracted(String objectKey) {
+        try (InputStream in = storageService.download(derivedKey(objectKey))) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException(ErrorCode.DOC_PARSE_FAILED, "读取解析文本失败：" + e.getMessage());
+        }
+    }
+
+    /** 纯文本派生对象 Key：与原文对象同目录同前缀 */
+    public static String derivedKey(String objectKey) {
+        return objectKey + EXTRACTED_SUFFIX;
     }
 }
