@@ -14,7 +14,7 @@
 | **M1-W1** | 脚手架、公共基建、注册登录、Docker 中间件、建表 SQL | ✅ 已完成 |
 | **M1-W2** | 知识库/文档 CRUD、MinIO 上传、Tika 解析、切片落库 | ✅ 已完成 |
 | **M1-W3** | 向量化入库（Milvus）、BM25 索引（ES）、混合检索（RRF） | ✅ 已完成 |
-| M1-W4 | RAG 问答链路、SSE 流式、会话管理、引用溯源 | ⬜ 待开发 |
+| **M1-W4** | RAG 问答链路、SSE 流式、会话管理、引用溯源 | ✅ 已完成 |
 | M2 | MQ 异步管道、混合检索调优、微服务拆分、多租户隔离 | ⬜ 待开发 |
 | M3 | Function Calling、MCP Server、定时简报、上线部署、压测 | ⬜ 待开发 |
 
@@ -299,6 +299,42 @@ curl -X POST http://localhost:8082/api/search \
 **存量文档补索引**：W3 之前入库的文档没有索引数据，检索不到。重新上传（或删除后重传）即可走完整管道；
 已有 COMPLETED 文档的「原地重建索引」能力待第 5 周 MQ 管道一并实现。
 
+## RAG 问答链路（M1-W4）
+
+**架构**：chat 服务（:8083）独立部署，通过 HTTP 调用 kb 服务的检索接口并透传用户 JWT
+（两服务共用同一 JWT secret，kb 验签后即可获得用户上下文）。M2 引入网关后该机制不变。
+
+**接口**（统一前缀 `http://localhost:8083`，均需登录）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/chat/sessions` | 创建会话（`{"kbId":6}`，跨服务校验 KB 归属） |
+| GET | `/api/chat/sessions` | 我的会话列表（标题为首条消息前 20 字，自动生成） |
+| GET | `/api/chat/sessions/{id}/messages` | 消息历史（ASSISTANT 消息含解析后的 refs 数组） |
+| DELETE | `/api/chat/sessions/{id}` | 删除会话（软删，消息物理保留） |
+| POST | `/api/chat/sessions/{id}/messages` | **提问（SSE 流式）** |
+| POST | `/api/chat/messages/{id}/feedback` | 消息反馈：`{"feedback":1}` 赞 / `-1` 踩（仅 ASSISTANT 消息） |
+
+**SSE 事件协议**（`POST /sessions/{id}/messages`，Content-Type: text/event-stream）：
+```
+event: start   data: {"userMessageId":...}     检索完成，开始生成
+event: refs    data: [{chunkId,docId,docName,seq,content,score}...]   引用列表（生成前推送）
+event: delta   data: {"text":"增量文本"}        逐 Token（前端打字机渲染）
+event: done    data: {"messageId","model","inputTokens","outputTokens","latencyMs","firstTokenMs"}
+event: error   data: {"message"}               任何阶段失败
+```
+
+**单次问答链路**：归属校验 → 最近 3 轮历史 + 问题落库 → HTTP 调 kb 混合检索 Top5 →
+组装 Prompt（防幻觉指令 + 编号资料 [1][2] + 历史）→ DeepSeek-V3 流式生成 →
+SSE 推送 → 流结束异步落库（refs JSON + Token 估算 + 首 Token/总延迟）→ 会话计数 +2。
+
+**防幻觉**：Prompt 明确要求「资料不足时回答'知识库中暂无相关内容'，禁止编造」，
+已验证知识库外问题（如问年假制度）得到准确拒答。
+
+**W4 刻意简化**（后续迭代补齐）：Query 指代消解靠历史直接拼入 Prompt（W6 改写）、
+Rerank 重排（W6）、模型主备降级（W7）、Token 真实计量（流式为估算值，W7 接 Redis 计量）、
+SSE 心跳保活（本机开发无需，部署 Nginx 后补）。
+
 ## 开发约定
 
 - **包结构**：`controller` / `service` / `service.impl` / `mapper` / `entity` / `dto` / `enums` / `config` / `storage` / `parser` / `slice`
@@ -317,8 +353,8 @@ curl -X POST http://localhost:8082/api/search \
   `Name for argument of type [...] not specified`
 - **分支**：`main` 主干 / `feat-xxx` 功能分支，按周合并
 
-## 下一步（M1 第 4 周：RAG 问答链路）
-1. 会话与消息表、`/api/chat` 接口（wisebase-chat 模块启动）
-2. 混合检索作为上下文召回源，拼 Prompt + 引用溯源（answer 关联 chunk_id）
-3. DeepSeek 对话接入（复用 spring-ai-openai），SSE 流式输出
-4. 前端会话 UI 联调、引用高亮
+## 下一步（M2 第 5 周：MQ 异步管道）
+1. RabbitMQ 三段式解析管道（parse / slice / embed 队列），上传接口改异步立即返回
+2. 幂等消费 + 重试 + 死信队列 + 手动重试接口
+3. COMPLETED 文档原地重建索引（存量补索引进场）
+4. 大文件上传不阻塞验证、失败可重试验收
