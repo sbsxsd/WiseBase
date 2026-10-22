@@ -1,0 +1,33 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
+
+/**
+ * 路由表：
+ * - /login 免登录；其余页面被全局前置守卫保护（无 token 一律跳登录）
+ * - /chat 支持 query 预选会话与知识库（从知识库详情页「进入问答」跳入）
+ */
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue'), meta: { public: true } },
+    { path: '/', redirect: '/kbs' },
+    { path: '/kbs', name: 'kbs', component: () => import('@/views/KbListView.vue') },
+    { path: '/kbs/:kbId', name: 'kb-detail', component: () => import('@/views/KbDetailView.vue') },
+    { path: '/chat', name: 'chat', component: () => import('@/views/ChatView.vue') },
+    { path: '/debug', name: 'debug', component: () => import('@/views/DebugView.vue') },
+    { path: '/:pathMatch(.*)*', redirect: '/kbs' }
+  ]
+})
+
+router.beforeEach((to) => {
+  const auth = useAuthStore()
+  if (to.meta.public) {
+    return true
+  }
+  if (!auth.token) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  return true
+})
+
+export default router

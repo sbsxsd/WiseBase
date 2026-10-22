@@ -18,6 +18,11 @@ target/
 logs/
 *.log
 
+# 前端（wisebase-web）
+node_modules/
+dist/
+*.local
+
 # 本地配置（含密钥，勿提交）
 **/application-local.yml
 **/application-*.local.yml

@@ -1,0 +1,108 @@
+import request from './request'
+import type { PageQuery } from './types'
+
+// ============ 知识库 ============
+export interface KnowledgeBase {
+  id: number
+  name: string
+  description?: string
+  embeddingModel: string
+  sliceStrategy: 'RECURSIVE' | 'FIXED' | 'SEMANTIC'
+  sliceSize: number
+  sliceOverlap: number
+  visibility: 'PRIVATE' | 'TENANT' | 'PUBLIC'
+  docCount: number
+  createTime: string
+  updateTime: string
+}
+
+export interface KbCreateRequest {
+  name: string
+  description?: string
+  sliceStrategy?: string
+  sliceSize?: number
+  sliceOverlap?: number
+  visibility?: string
+}
+
+export function createKb(data: KbCreateRequest) {
+  return request.post<KnowledgeBase>('/api/kb', data)
+}
+
+export function listKb(params: PageQuery & { keyword?: string; visibility?: string }) {
+  return request.get<KnowledgeBase[]>('/api/kb', { params })
+}
+
+export function getKb(id: number) {
+  return request.get<KnowledgeBase>(`/api/kb/${id}`)
+}
+
+export function updateKb(id: number, data: KbCreateRequest) {
+  return request.put<KnowledgeBase>(`/api/kb/${id}`, data)
+}
+
+export function deleteKb(id: number) {
+  return request.delete(`/api/kb/${id}`)
+}
+
+// ============ 文档 ============
+export type DocStatus = 'UPLOADED' | 'PARSING' | 'SLICING' | 'EMBEDDING' | 'INDEXING' | 'COMPLETED' | 'FAILED'
+
+export interface KbDocument {
+  id: number
+  kbId: number
+  docName: string
+  docType: string
+  fileSize: number
+  status: DocStatus
+  failReason?: string
+  chunkCount: number
+  retryCount: number
+  createTime: string
+}
+
+export function uploadDoc(kbId: number, file: File) {
+  const form = new FormData()
+  form.append('file', file)
+  return request.post<KbDocument>(`/api/kb/${kbId}/documents`, form, {
+    headers: { 'Content-Type': 'multipart/form-data' }
+  })
+}
+
+export function listDocs(kbId: number, params: PageQuery & { keyword?: string; status?: string }) {
+  return request.get<KbDocument[]>(`/api/kb/${kbId}/documents`, { params })
+}
+
+export function deleteDoc(id: number) {
+  return request.delete(`/api/documents/${id}`)
+}
+
+export function retryDoc(id: number) {
+  return request.post(`/api/documents/${id}/retry`)
+}
+
+export interface Chunk {
+  id: number
+  seq: number
+  content: string
+  tokenCount: number
+}
+
+export function listChunks(docId: number) {
+  return request.get<Chunk[]>(`/api/documents/${docId}/chunks`)
+}
+
+// ============ 混合检索（Day5 调试页用） ============
+export interface SearchHit {
+  chunkId: number
+  docId: number
+  docName: string
+  seq: number
+  content: string
+  /** RRF 融合得分，仅用于排序展示 */
+  score: number
+}
+
+export function search(kbId: number, query: string, topK = 5) {
+  return request.post<SearchHit[]>('/api/search', { kbId, query, topK })
+}
