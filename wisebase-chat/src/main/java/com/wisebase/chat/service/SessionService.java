@@ -77,9 +77,14 @@ public class SessionService {
         return session;
     }
 
-    /** 供 RagChatService 更新计数/标题（已校验过归属） */
-    public void updateSession(ChatSession session) {
-        sessionMapper.updateById(session);
+    /** 会话轮次计数 +2（USER + ASSISTANT），原子累加，并发安全 */
+    public void increaseMessageCount(Long sessionId, int delta) {
+        sessionMapper.increaseMessageCount(sessionId, delta);
+    }
+
+    /** 首条消息摘要作为标题：仅当标题为空时写入，并发下先写入者生效 */
+    public void updateTitleIfBlank(Long sessionId, String title) {
+        sessionMapper.updateTitleIfBlank(sessionId, title);
     }
 
     /**

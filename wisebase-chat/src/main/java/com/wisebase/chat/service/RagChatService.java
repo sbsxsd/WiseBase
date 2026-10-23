@@ -54,6 +54,12 @@ public class RagChatService {
     /** 检索条数：RRF 融合后 Top5 */
     private static final int SEARCH_TOP_K = 5;
 
+    /** 单条引用切片注入 Prompt 的最大字符数：超长切片截断，避免上下文超模型窗口 */
+    private static final int REF_SNIPPET_MAX_CHARS = 1200;
+
+    /** 对话历史注入 Prompt 的总字符预算：超出时丢弃更早的消息，保留最近的轮次 */
+    private static final int HISTORY_BUDGET_CHARS = 3000;
+
     private static final String FALLBACK_MODEL = "deepseek-ai/DeepSeek-V3";
 
     /** 阈值兜底路径的消息 model 标记（未调用 LLM），便于统计误答拦截率 */
@@ -218,12 +224,13 @@ public class RagChatService {
                     toJson(refs), model,
                     TokenEstimator.estimate(buildPrompt(refs, recentHistory(sessionId), "")),
                     TokenEstimator.estimate(answerText), (int) latency, firstToken);
-            session.setMessageCount(session.getMessageCount() + 2);
+            // 计数与标题走原子 SQL：并发提问下读-改-写会丢失更新（计数少计、标题互相覆盖）
+            sessionService.increaseMessageCount(sessionId, 2);
             if (session.getTitle() == null || session.getTitle().isBlank()) {
                 String q = userMsg.getContent();
-                session.setTitle(q.length() <= 20 ? q : q.substring(0, 20));
+                sessionService.updateTitleIfBlank(sessionId,
+                        q.length() <= 20 ? q : q.substring(0, 20));
             }
-            sessionService.updateSession(session);
             log.info("[流式问答] 完成 sessionId={}, 输出{}字, 首token={}ms, 总耗时={}ms",
                     sessionId, answerText.length(), firstToken, latency);
             return aiMsg;
@@ -247,6 +254,7 @@ public class RagChatService {
     /**
      * Prompt 模板：防幻觉指令 + 编号资料 + 对话历史 + 问题。
      * 引用标号 [1][2] 与 refs 下标一一对应，前端点击可回溯切片原文。
+     * 切片正文与历史均按字符预算裁剪，问题本身不裁剪——保证多轮长问答不会超出模型上下文窗口。
      */
     private String buildPrompt(List<RefVO> refs, List<ChatMessage> history, String question) {
         StringBuilder sb = new StringBuilder();
@@ -258,17 +266,43 @@ public class RagChatService {
             sb.append('[').append(i + 1).append("] (来源: ")
                     .append(ref.getDocName() == null ? "未知文档" : ref.getDocName())
                     .append(" 第").append(ref.getSeq() == null ? 0 : ref.getSeq()).append("段)\n")
-                    .append(ref.getContent()).append("\n\n");
+                    .append(abbreviate(ref.getContent(), REF_SNIPPET_MAX_CHARS)).append("\n\n");
         }
-        if (!history.isEmpty()) {
+        List<ChatMessage> keptHistory = withinHistoryBudget(history);
+        if (!keptHistory.isEmpty()) {
             sb.append("【对话历史】\n");
-            for (ChatMessage m : history) {
+            for (ChatMessage m : keptHistory) {
                 sb.append(ChatMessage.ROLE_USER.equals(m.getRole()) ? "用户: " : "助手: ")
                         .append(m.getContent()).append('\n');
             }
         }
         sb.append("\n【问题】").append(question);
         return sb.toString();
+    }
+
+    /** 历史裁剪：从最近一条往前累加，超预算的较早消息丢弃（保证最近轮次一定在上下文内） */
+    private List<ChatMessage> withinHistoryBudget(List<ChatMessage> history) {
+        List<ChatMessage> kept = new ArrayList<>();
+        int used = 0;
+        for (int i = history.size() - 1; i >= 0; i--) {
+            ChatMessage m = history.get(i);
+            int len = m.getContent() == null ? 0 : m.getContent().length();
+            if (!kept.isEmpty() && used + len > HISTORY_BUDGET_CHARS) {
+                break;
+            }
+            used += len;
+            kept.add(m);
+        }
+        Collections.reverse(kept);
+        return kept;
+    }
+
+    /** 按最大字符数截断长文本（用于控制注入 Prompt 的切片正文长度） */
+    private String abbreviate(String text, int maxChars) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= maxChars ? text : text.substring(0, maxChars) + "…（已截断）";
     }
 
     private ChatMessage saveMessage(Long sessionId, String role, String content, String refs,

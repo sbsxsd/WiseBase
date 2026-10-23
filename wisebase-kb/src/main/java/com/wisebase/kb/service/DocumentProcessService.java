@@ -55,6 +55,12 @@ public class DocumentProcessService {
     /** 批量插入切片的分批大小 */
     private static final int BATCH_SIZE = 500;
 
+    /**
+     * 单文档切片数量上限护栏：解析结果上限 500 万字符，极端情况下可产出数万切片，
+     * 会让 Embedding 外呼、Milvus/ES 写入量失控（打爆下游与 API 配额），故截断并告警。
+     */
+    private static final int MAX_CHUNKS_PER_DOC = 2000;
+
     /** 解析出的纯文本派生对象后缀（与原始文档对象同目录，删除文档时一并清理） */
     public static final String EXTRACTED_SUFFIX = ".extracted.txt";
 
@@ -129,6 +135,11 @@ public class DocumentProcessService {
                 .slice(text, kb.getSliceSize(), kb.getSliceOverlap());
         if (chunks.isEmpty()) {
             throw new BusinessException(ErrorCode.DOC_SLICE_FAILED, "切片结果为空");
+        }
+        if (chunks.size() > MAX_CHUNKS_PER_DOC) {
+            log.warn("[管道] 切片数 {} 超过单文档上限 {}，已截断 docId={}（超出部分不参与向量化）",
+                    chunks.size(), MAX_CHUNKS_PER_DOC, docId);
+            chunks = new ArrayList<>(chunks.subList(0, MAX_CHUNKS_PER_DOC));
         }
 
         List<KbChunk> entities = new ArrayList<>(chunks.size());
