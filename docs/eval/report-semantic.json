@@ -1,0 +1,844 @@
+{
+  "tag" : "semantic",
+  "ranAt" : "2026-10-22T16:08:15.5270548",
+  "kbId" : 8,
+  "topK" : 5,
+  "summary" : {
+    "EXACT--" : {
+      "count" : 15,
+      "recallAt5" : 1.0,
+      "mrr" : 1.0
+    },
+    "SEMANTIC--" : {
+      "count" : 15,
+      "recallAt5" : 1.0,
+      "mrr" : 0.9556
+    },
+    "COREF-raw" : {
+      "count" : 10,
+      "recallAt5" : 1.0,
+      "mrr" : 0.85
+    },
+    "COREF-resolved" : {
+      "count" : 10,
+      "recallAt5" : 1.0,
+      "mrr" : 1.0
+    },
+    "OOR--" : {
+      "count" : 10,
+      "recallAt5" : 0.0,
+      "mrr" : 0.0
+    }
+  },
+  "results" : [ {
+    "id" : "E01",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "迟到超过 60 分钟怎么处理",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.8812,
+    "top1RerankScore" : 0.8812,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E02",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "每月最多可以补卡几次",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9872,
+    "top1RerankScore" : 0.9872,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E03",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "忘记打卡多长时间内可以补卡",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9917,
+    "top1RerankScore" : 0.9917,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E04",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "年假可以顺延到什么时候",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.927,
+    "top1RerankScore" : 0.927,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E05",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "满三年的员工有多少天年假",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9796,
+    "top1RerankScore" : 0.9796,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E06",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "病假工资按什么标准发放",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.8981,
+    "top1RerankScore" : 0.8981,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E07",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "单次病假超过 3 天需要什么流程",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.8661,
+    "top1RerankScore" : 0.8661,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E08",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "XD-200 满电能萃取几杯咖啡",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9937,
+    "top1RerankScore" : 0.9937,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E09",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "咖啡机整机保修期是多久",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.755,
+    "top1RerankScore" : 0.755,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E10",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "咖啡机不出水应该先检查什么",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9929,
+    "top1RerankScore" : 0.9929,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E11",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "RRF 融合的 k 值取多少",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9648,
+    "top1RerankScore" : 0.9648,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E12",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "Milvus 的 nprobe 参数建议设为多少",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9964,
+    "top1RerankScore" : 0.9964,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E13",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "Rerank 接口超时时间是多少毫秒",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9963,
+    "top1RerankScore" : 0.9963,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E14",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "一线城市住宿报销每晚上限多少元",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9559,
+    "top1RerankScore" : 0.9559,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "E15",
+    "type" : "EXACT",
+    "variant" : "-",
+    "query" : "报销发票抬头有什么要求",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.854,
+    "top1RerankScore" : 0.854,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S01",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "上班路上堵车晚到了快一个半小时，算什么假",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.0604,
+    "top1RerankScore" : 0.0604,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S02",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "打卡机忘了刷，还能补救吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.808,
+    "top1RerankScore" : 0.808,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S03",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "工龄到第五年了，带薪年假有几天",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.4456,
+    "top1RerankScore" : 0.4456,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S04",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "去年没休完的假期今年年初还能用吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.4867,
+    "top1RerankScore" : 0.4867,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S05",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "生病请假开的证明，几级医院才算数",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.3569,
+    "top1RerankScore" : 0.3569,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S06",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "在家办公一周能有几天，要办什么手续",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.1469,
+    "top1RerankScore" : 0.1469,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S07",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "不插电能连续做多少杯咖啡",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.0213,
+    "top1RerankScore" : 0.0213,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S08",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "咖啡机进水坏了还能免费维修吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.3726,
+    "top1RerankScore" : 0.3726,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S09",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "冲出来的口味偏寡淡，研磨要怎么调",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.4299,
+    "top1RerankScore" : 0.4299,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S10",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "两路召回的结果怎么合并成一个排序",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.7913,
+    "top1RerankScore" : 0.7913,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S11",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "改了同义词库怎么查询没变化",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.2222,
+    "top1RerankScore" : 0.2222,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S12",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "文档太长默认按多长切开，切缝会重叠吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.8811,
+    "top1RerankScore" : 0.8811,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S13",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "外部打分服务挂了会影响检索出结果吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.0233,
+    "top1RerankScore" : 0.0233,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "S14",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "酒店发票金额超过报销标准怎么办",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 3,
+    "top1Score" : 0.1491,
+    "top1RerankScore" : 0.1491,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 3
+    } ]
+  }, {
+    "id" : "S15",
+    "type" : "SEMANTIC",
+    "variant" : "-",
+    "query" : "陪客户吃饭的钱能算进伙食补贴吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.2323,
+    "top1RerankScore" : 0.2323,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C01",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "没休完会怎么样",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.2304,
+    "top1RerankScore" : 0.2304,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C01",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "年假没休完会怎么处理",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.818,
+    "top1RerankScore" : 0.818,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C02",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "超了怎么算",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 4,
+    "top1Score" : 0.0247,
+    "top1RerankScore" : 0.0247,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 4
+    } ]
+  }, {
+    "id" : "C02",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "差旅住宿超标怎么处理",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.6425,
+    "top1RerankScore" : 0.6425,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C03",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "进水了还保吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.2507,
+    "top1RerankScore" : 0.2507,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C03",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "咖啡机进水是否在保修范围内",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.6615,
+    "top1RerankScore" : 0.6615,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C04",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "超过一小时呢",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.0338,
+    "top1RerankScore" : 0.0338,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C04",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "迟到超过 60 分钟怎么处理",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.8812,
+    "top1RerankScore" : 0.8812,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C05",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "电子的要附什么",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.0337,
+    "top1RerankScore" : 0.0337,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C05",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "电子发票报销需要附什么材料",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.3987,
+    "top1RerankScore" : 0.3987,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C06",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "萃取仓能用洗洁精吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9747,
+    "top1RerankScore" : 0.9747,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C06",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "咖啡机萃取仓可以用洗洁精清洗吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9772,
+    "top1RerankScore" : 0.9772,
+    "expects" : [ {
+      "docName" : "eval-coffeemaker.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C07",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "那个参数调到多少",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.4153,
+    "top1RerankScore" : 0.4153,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C07",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "Milvus 的 nprobe 参数建议设为多少",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9964,
+    "top1RerankScore" : 0.9964,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C08",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "超过三天还要走什么流程",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.0474,
+    "top1RerankScore" : 0.0474,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C08",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "病假超过 3 天需要什么审批流程",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.7454,
+    "top1RerankScore" : 0.7454,
+    "expects" : [ {
+      "docName" : "eval-attendance.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C09",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "不够四个小时还有吗",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.2149,
+    "top1RerankScore" : 0.2149,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C09",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "外出时间不足 4 小时是否还有餐补",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9699,
+    "top1RerankScore" : 0.9699,
+    "expects" : [ {
+      "docName" : "eval-travel.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "C10",
+    "type" : "COREF",
+    "variant" : "raw",
+    "query" : "它超时了怎么办",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 4,
+    "top1Score" : 0.0768,
+    "top1RerankScore" : 0.0768,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 4
+    } ]
+  }, {
+    "id" : "C10",
+    "type" : "COREF",
+    "variant" : "resolved",
+    "query" : "Rerank 精排超时了怎么降级",
+    "resultCount" : 5,
+    "recall" : 1.0,
+    "firstHitRank" : 1,
+    "top1Score" : 0.9787,
+    "top1RerankScore" : 0.9787,
+    "expects" : [ {
+      "docName" : "eval-search-tuning.txt",
+      "rank" : 1
+    } ]
+  }, {
+    "id" : "O01",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "今天上海天气怎么样",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 1.0E-4,
+    "top1RerankScore" : 1.0E-4,
+    "expects" : [ ]
+  }, {
+    "id" : "O02",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "NBA 总决赛昨天谁赢了",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 0.0,
+    "top1RerankScore" : 0.0,
+    "expects" : [ ]
+  }, {
+    "id" : "O03",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "红烧肉的家常做法步骤",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 4.0E-4,
+    "top1RerankScore" : 4.0E-4,
+    "expects" : [ ]
+  }, {
+    "id" : "O04",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "如何办理护照换发手续",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 0.0527,
+    "top1RerankScore" : 0.0527,
+    "expects" : [ ]
+  }, {
+    "id" : "O05",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "比特币最近的价格走势如何",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 0.0013,
+    "top1RerankScore" : 0.0013,
+    "expects" : [ ]
+  }, {
+    "id" : "O06",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "三体小说的结局是什么",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 0.0082,
+    "top1RerankScore" : 0.0082,
+    "expects" : [ ]
+  }, {
+    "id" : "O07",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "最新款 iPhone 多少钱",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 0.0057,
+    "top1RerankScore" : 0.0057,
+    "expects" : [ ]
+  }, {
+    "id" : "O08",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "半程马拉松训练计划怎么安排",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 0.0033,
+    "top1RerankScore" : 0.0033,
+    "expects" : [ ]
+  }, {
+    "id" : "O09",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "附近有什么好吃的火锅店推荐",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 7.0E-4,
+    "top1RerankScore" : 7.0E-4,
+    "expects" : [ ]
+  }, {
+    "id" : "O10",
+    "type" : "OOR",
+    "variant" : "-",
+    "query" : "自行车轮胎爆了怎么修补",
+    "resultCount" : 5,
+    "recall" : 0.0,
+    "firstHitRank" : 0,
+    "top1Score" : 0.0076,
+    "top1RerankScore" : 0.0076,
+    "expects" : [ ]
+  } ]
+}

@@ -22,4 +22,7 @@ public class RefVO {
 
     /** RRF 融合得分，仅排序展示用 */
     private Double score;
+
+    /** Rerank 精排语义相关度（0~1，有绝对含义，阈值兜底依据）；降级时为 null */
+    private Double rerankScore;
 }

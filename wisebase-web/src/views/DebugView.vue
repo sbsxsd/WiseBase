@@ -73,7 +73,10 @@ onMounted(loadKbs)
         <el-input-number v-model="topK" :min="1" :max="20" label="TopK" controls-position="right" style="width: 110px" />
         <el-button type="primary" :icon="Search" :loading="loading" @click="onSearch">检索</el-button>
       </div>
-      <div class="hint">混合检索：Milvus 向量召回 + ES BM25 召回 → RRF（k=60）融合排序；分数为相对排名值，仅用于对比</div>
+      <div class="hint">
+        混合检索：Milvus 向量召回 + ES BM25 召回 → RRF（k=60）融合 → Rerank 精排；
+        RRF 分数仅用于对比，精排相关度（0~1）有绝对含义，低于阈值 0.015 时问答链路将触发兜底
+      </div>
     </el-card>
 
     <el-empty v-if="!loading && searched && hits.length === 0" description="无命中结果" />
@@ -91,6 +94,19 @@ onMounted(loadKbs)
         color="#409eff"
         class="score-bar"
       />
+      <div v-if="h.rerankScore != null" class="rerank-row">
+        <span class="rerank-label">精排相关度</span>
+        <el-progress
+          :percentage="Math.max(1, Math.round(h.rerankScore * 100))"
+          :stroke-width="6"
+          :show-text="false"
+          :color="h.rerankScore < 0.015 ? '#f56c6c' : '#67c23a'"
+          class="score-bar rerank-bar"
+        />
+        <el-tag size="small" :type="h.rerankScore < 0.015 ? 'danger' : 'success'">
+          {{ h.rerankScore.toFixed(4) }}
+        </el-tag>
+      </div>
       <pre class="hit-content">{{ h.content }}</pre>
     </el-card>
   </div>
@@ -146,6 +162,21 @@ onMounted(loadKbs)
 }
 .score-bar {
   margin-bottom: 10px;
+}
+.rerank-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.rerank-label {
+  flex: none;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.rerank-bar {
+  flex: 1;
+  margin-bottom: 0;
 }
 .hit-content {
   margin: 0;

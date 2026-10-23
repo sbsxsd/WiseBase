@@ -12,11 +12,16 @@ import com.wisebase.kb.dto.KnowledgeBaseQuery;
 import com.wisebase.kb.dto.KnowledgeBaseUpdateRequest;
 import com.wisebase.kb.dto.KnowledgeBaseVO;
 import com.wisebase.kb.entity.KnowledgeBase;
+import com.wisebase.kb.entity.KbChunk;
 import com.wisebase.kb.entity.KbDocument;
 import com.wisebase.kb.enums.SliceStrategyType;
+import com.wisebase.kb.mapper.KbChunkMapper;
 import com.wisebase.kb.mapper.KbDocumentMapper;
 import com.wisebase.kb.mapper.KnowledgeBaseMapper;
+import com.wisebase.kb.service.DocumentProcessService;
 import com.wisebase.kb.service.KnowledgeBaseService;
+import com.wisebase.kb.storage.MinioStorageService;
+import com.wisebase.kb.vector.VectorCleaner;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -40,6 +45,12 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final KnowledgeBaseMapper knowledgeBaseMapper;
 
     private final KbDocumentMapper kbDocumentMapper;
+
+    private final KbChunkMapper kbChunkMapper;
+
+    private final VectorCleaner vectorCleaner;
+
+    private final MinioStorageService storageService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -88,10 +99,20 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
         requireOwned(id);
-        // 级联软删除其下文档；切片与 MinIO 对象的物理清理由后续定时任务处理（M2）
-        kbDocumentMapper.delete(Wrappers.<KbDocument>lambdaQuery().eq(KbDocument::getKbId, id));
+        // 级联清理其下文档的三端数据，顺序与单文档删除一致：
+        // 向量索引（Milvus/ES 的映射依赖 kb_chunk，必须在删切片前清）→ 删切片 → 删对象（原文 + 解析派生对象）→ 软删记录。
+        // 任一步失败即抛异常回滚，避免留下无法定位的孤儿向量/ES 文档/对象。
+        List<KbDocument> documents = kbDocumentMapper.selectList(
+                Wrappers.<KbDocument>lambdaQuery().eq(KbDocument::getKbId, id));
+        for (KbDocument document : documents) {
+            vectorCleaner.cleanByDoc(document.getId());
+            kbChunkMapper.delete(Wrappers.<KbChunk>lambdaQuery().eq(KbChunk::getDocId, document.getId()));
+            storageService.delete(document.getObjectKey());
+            storageService.delete(DocumentProcessService.derivedKey(document.getObjectKey()));
+            kbDocumentMapper.deleteById(document.getId());
+        }
         knowledgeBaseMapper.deleteById(id);
-        log.info("[知识库] 软删除成功 id={}", id);
+        log.info("[知识库] 级联删除成功 id={}, 清理文档数={}", id, documents.size());
     }
 
     @Override

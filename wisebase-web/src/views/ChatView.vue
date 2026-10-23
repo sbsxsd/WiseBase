@@ -178,6 +178,9 @@ onMounted(async () => {
                 :disabled="m.streaming"
                 @feedback="(v) => m.id && store.feedback(m.id, v)"
               />
+              <div v-if="m.searchQuery" class="rewrite-hint">
+                检索改写: {{ m.searchQuery }}
+              </div>
               <div v-if="m.model" class="metrics">
                 {{ m.model }} · 首 token {{ fmtMs(m.firstTokenMs) }} · 总耗时 {{ fmtMs(m.latencyMs) }} ·
                 tokens {{ m.inputTokens }}+{{ m.outputTokens }}
@@ -282,6 +285,15 @@ onMounted(async () => {
 .metrics {
   margin-top: 6px;
   color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.rewrite-hint {
+  margin-top: 6px;
+  padding: 2px 8px;
+  display: inline-block;
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning-dark-2);
+  border-radius: 4px;
   font-size: 12px;
 }
 .input-bar {

@@ -8,13 +8,17 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -32,7 +36,16 @@ public class KbSearchClient {
     private final RestClient restClient;
 
     public KbSearchClient(SearchProperties properties) {
-        this.restClient = RestClient.builder().baseUrl(properties.getBaseUrl()).build();
+        // 显式设置连接/读取超时：RestClient 默认无超时，kb 挂起会把 chat 的请求线程逐个拖死
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(properties.getConnectTimeoutMs()))
+                .build();
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(Duration.ofMillis(properties.getReadTimeoutMs()));
+        this.restClient = RestClient.builder()
+                .requestFactory(requestFactory)
+                .baseUrl(properties.getBaseUrl())
+                .build();
     }
 
     /** kb 服务统一返回体（仅解析需要的字段） */
@@ -43,7 +56,7 @@ public class KbSearchClient {
     record KbBasicVO(Long id, String name) {
     }
 
-    /** 混合检索，失败抛 SEARCH_FAILED */
+    /** 混合检索，失败（HTTP 异常 / 连接或读取超时）抛 SEARCH_FAILED */
     public List<RefVO> search(Long kbId, String query, int topK) {
         try {
             ApiResp<List<RefVO>> resp = restClient.post()
@@ -62,6 +75,9 @@ public class KbSearchClient {
         } catch (RestClientResponseException e) {
             throw new BusinessException(ErrorCode.SEARCH_FAILED,
                     "检索服务调用失败：HTTP " + e.getStatusCode().value());
+        } catch (ResourceAccessException e) {
+            log.error("[检索] kb 服务不可用（连接失败或超时）kbId={}", kbId, e);
+            throw new BusinessException(ErrorCode.SEARCH_FAILED, "检索服务暂时不可用，请稍后重试");
         }
     }
 
@@ -86,6 +102,9 @@ public class KbSearchClient {
         } catch (RestClientResponseException e) {
             throw new BusinessException(ErrorCode.PARAM_ERROR,
                     "知识库校验调用失败：HTTP " + e.getStatusCode().value());
+        } catch (ResourceAccessException e) {
+            log.error("[知识库校验] kb 服务不可用（连接失败或超时）kbId={}", kbId, e);
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "知识库服务暂时不可用，请稍后重试");
         }
     }
 

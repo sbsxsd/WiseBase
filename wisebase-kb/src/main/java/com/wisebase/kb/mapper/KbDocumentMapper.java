@@ -6,6 +6,8 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
 
+import java.util.List;
+
 /**
  * 文档 Mapper。
  *
@@ -23,13 +25,19 @@ public interface KbDocumentMapper extends BaseMapper<KbDocument> {
 
     /**
      * CAS 状态流转（W5 消费幂等核心）：
-     * 仅当文档处于「阶段入口态 或 本阶段运行态（重试场景）」之一时才更新，返回 0 行即视为
-     * 重复投递 / 非法流转 / 状态已推进，消费者直接 ACK 丢弃，实现数据库层面的幂等。
+     * 仅当文档处于 allowed 中的任一状态时才更新，返回 0 行即视为重复投递 / 非法流转 /
+     * 状态已推进，消费者直接 ACK 丢弃，实现数据库层面的幂等。
+     *
+     * <p>allowed 必须包含「阶段入口态」与「本阶段所有可能的失败停留态」，否则失败重试
+     * 消息回来时 CAS 不命中会被当成重复投递丢弃，文档将永久卡在该状态。
      */
-    @Update("UPDATE kb_document SET status = #{target}, fail_reason = NULL, update_time = NOW() "
-            + "WHERE id = #{docId} AND deleted = 0 AND status IN (#{initial}, #{running})")
+    @Update("<script>"
+            + "UPDATE kb_document SET status = #{target}, fail_reason = NULL, update_time = NOW() "
+            + "WHERE id = #{docId} AND deleted = 0 AND status IN "
+            + "<foreach item='s' collection='allowed' open='(' separator=',' close=')'>#{s}</foreach>"
+            + "</script>")
     int casUpdateStatus(@Param("docId") Long docId, @Param("target") String target,
-                        @Param("initial") String initial, @Param("running") String running);
+                        @Param("allowed") List<String> allowed);
 
     /** 处理完成，回填切片数量 */
     @Update("UPDATE kb_document SET status = 'COMPLETED', chunk_count = #{chunkCount}, "

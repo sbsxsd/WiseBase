@@ -175,6 +175,15 @@
         </plugins>
         <pluginManagement>
             <plugins>
+                <!--
+                    Maven 自带的 surefire 2.12.4 不支持 JUnit 5（Platform 引擎），
+                    未继承 spring-boot-starter-parent 时必须显式升级，否则 test 阶段 0 条用例。
+                -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.2.5</version>
+                </plugin>
                 <plugin>
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>

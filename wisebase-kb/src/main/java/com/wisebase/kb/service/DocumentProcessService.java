@@ -37,7 +37,7 @@ import java.util.List;
  * <pre>
  * parseStage  : CAS(UPLOADED|PARSING → PARSING)     下载原文 + Tika 抽取 + 纯文本存 MinIO 派生对象
  * sliceStage  : CAS(PARSING|SLICING → SLICING)      取纯文本 + 切片 + 清旧向量/旧切片 + 批量落库
- * indexStage  : CAS(SLICING|EMBEDDING → EMBEDDING)  向量化 + 双写 Milvus/ES + COMPLETED
+ * indexStage  : CAS(SLICING|EMBEDDING|INDEXING → EMBEDDING)  向量化 + 双写 Milvus/ES + COMPLETED
  * </pre>
  *
  * <p>幂等说明：CAS 返回 0 行表示状态不符（重复投递/已推进/文档已删），stage 返回 false，
@@ -80,7 +80,7 @@ public class DocumentProcessService {
             return false;
         }
         if (documentMapper.casUpdateStatus(docId, DocStatus.PARSING.getValue(),
-                DocStatus.UPLOADED.getValue(), DocStatus.PARSING.getValue()) == 0) {
+                List.of(DocStatus.UPLOADED.getValue(), DocStatus.PARSING.getValue())) == 0) {
             return false;
         }
         String text;
@@ -111,7 +111,7 @@ public class DocumentProcessService {
             return false;
         }
         if (documentMapper.casUpdateStatus(docId, DocStatus.SLICING.getValue(),
-                DocStatus.PARSING.getValue(), DocStatus.SLICING.getValue()) == 0) {
+                List.of(DocStatus.PARSING.getValue(), DocStatus.SLICING.getValue())) == 0) {
             return false;
         }
 
@@ -158,8 +158,12 @@ public class DocumentProcessService {
         if (document == null) {
             return false;
         }
+        // 索引阶段入口态：首次进入(SLICING)、向量化失败停留(EMBEDDING)、
+        // 双写失败停留(INDEXING，见下方 updateStatus)——三者都必须在白名单内，
+        // 否则索引阶段失败后重试消息会被当成重复投递丢弃，文档永久卡在 INDEXING。
         if (documentMapper.casUpdateStatus(docId, DocStatus.EMBEDDING.getValue(),
-                DocStatus.SLICING.getValue(), DocStatus.EMBEDDING.getValue()) == 0) {
+                List.of(DocStatus.SLICING.getValue(), DocStatus.EMBEDDING.getValue(),
+                        DocStatus.INDEXING.getValue())) == 0) {
             return false;
         }
 

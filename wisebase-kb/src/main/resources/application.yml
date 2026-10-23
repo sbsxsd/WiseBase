@@ -85,6 +85,15 @@ wisebase:
   embedding:
     batch-size: 16
     dimensions: 1024
+  # Rerank 精排（W6）：召回量扩大到 recall-size 后整体送排，超时/失败降级 RRF 顺序
+  rerank:
+    enabled: true
+    base-url: ${AI_BASE_URL:https://api.siliconflow.cn}
+    api-key: ${SILICONFLOW_API_KEY:sk-please-set-siliconflow-api-key}
+    model: BAAI/bge-reranker-v2-m3
+    recall-size: 20
+    # 设计文档定 800ms，实测本地到 SiliconFlow 延迟偏高，评测期放宽；仍超时自动降级
+    timeout-ms: 1500
   # Milvus 向量库（W3，MilvusProperties/MilvusConfig 随后接入）
   milvus:
     host: ${MILVUS_HOST:localhost}

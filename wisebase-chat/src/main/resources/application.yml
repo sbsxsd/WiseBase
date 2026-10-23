@@ -40,6 +40,14 @@ wisebase:
   # kb 服务地址（检索与知识库校验走 HTTP，透传用户 JWT）
   search:
     base-url: ${KB_BASE_URL:http://localhost:8082}
+    # kb 调用超时：连接超时用于 kb 不可达时快速失败，读取超时需覆盖向量+BM25+Rerank 三段耗时
+    connect-timeout-ms: ${KB_CONNECT_TIMEOUT_MS:2000}
+    read-timeout-ms: ${KB_READ_TIMEOUT_MS:10000}
+    # W6 检索优化：多轮 Query 改写 + 阈值兜底（阈值依据 docs/eval 评测报告校准）
+    rewrite-enabled: true
+    fallback-enabled: true
+    # 库内命中 Top1 最低 0.0224 / 超范围最高 0.0085，取分隔带中值
+    relevance-threshold: 0.015
   auth:
     enabled: true
     secret: ${WISEBASE_AUTH_SECRET:wisebase-dev-jwt-secret-key-please-change-32bytes}

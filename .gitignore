@@ -21,12 +21,15 @@ logs/
 # 前端（wisebase-web）
 node_modules/
 dist/
+.vite/
 *.local
+*.tsbuildinfo
 
 # 本地配置（含密钥，勿提交）
 **/application-local.yml
 **/application-*.local.yml
 .env
+.env.*
 
 # 系统
 .DS_Store

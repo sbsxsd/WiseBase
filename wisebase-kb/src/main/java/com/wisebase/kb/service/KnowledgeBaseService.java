@@ -16,7 +16,7 @@ public interface KnowledgeBaseService {
 
     KnowledgeBaseVO update(Long id, KnowledgeBaseUpdateRequest request);
 
-    /** 软删除知识库及其下文档（切片与对象由后续清理任务处理） */
+    /** 删除知识库并级联清理其下文档的三端数据（Milvus/ES 索引 + kb_chunk + MinIO 对象 + 记录） */
     void delete(Long id);
 
     KnowledgeBaseVO detail(Long id);

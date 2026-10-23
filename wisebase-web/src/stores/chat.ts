@@ -83,10 +83,14 @@ export const useChatStore = defineStore('chat', () => {
         sessionId,
         question,
         {
-          onStart(userMessageId) {
+          onStart(info) {
             // 后端已落库 USER 消息，回填 id 便于对账（可选）
             const lastUser = [...messages.value].reverse().find((m) => m.role === 'USER')
-            if (lastUser) lastUser.id = userMessageId
+            if (lastUser) lastUser.id = info.userMessageId
+            // W6：记录实际检索查询，与原话不同说明 Query 改写生效
+            if (info.searchQuery && info.searchQuery !== question) {
+              placeholder.searchQuery = info.searchQuery
+            }
           },
           onRefs(refs) {
             placeholder.refs = refs

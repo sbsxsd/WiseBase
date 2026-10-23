@@ -101,6 +101,8 @@ export interface SearchHit {
   content: string
   /** RRF 融合得分，仅用于排序展示 */
   score: number
+  /** W6：Rerank 精排语义相关度（0~1，有绝对含义）；精排降级时为 null */
+  rerankScore?: number | null
 }
 
 export function search(kbId: number, query: string, topK = 5) {

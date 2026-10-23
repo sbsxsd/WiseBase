@@ -3,6 +3,7 @@ package com.wisebase.chat.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wisebase.chat.client.KbSearchClient;
+import com.wisebase.chat.config.SearchProperties;
 import com.wisebase.chat.dto.ChatRequest;
 import com.wisebase.chat.dto.RefVO;
 import com.wisebase.chat.entity.ChatMessage;
@@ -55,6 +56,9 @@ public class RagChatService {
 
     private static final String FALLBACK_MODEL = "deepseek-ai/DeepSeek-V3";
 
+    /** 阈值兜底路径的消息 model 标记（未调用 LLM），便于统计误答拦截率 */
+    private static final String NO_RELEVANCE_MODEL = "no-relevance-fallback";
+
     /** SSE 连接超时：长回答 + 网络抖动预留 */
     private static final long SSE_TIMEOUT_MS = 120_000L;
 
@@ -63,6 +67,8 @@ public class RagChatService {
     private final KbSearchClient kbSearchClient;
     private final ChatClient chatClient;
     private final ObjectMapper objectMapper;
+    private final QueryRewriteService queryRewriteService;
+    private final SearchProperties searchProperties;
 
     /**
      * 流式问答。同步段（校验/落库/检索）在请求线程完成，失败直接抛给全局异常处理；
@@ -74,13 +80,16 @@ public class RagChatService {
         List<RefVO> refs;
         String prompt;
         ChatSession session;
+        String searchQuery;
         try {
             session = sessionService.requireOwned(sessionId);
             String question = request.getQuestion().trim();
             List<ChatMessage> history = recentHistory(sessionId);
             userMsg = saveMessage(sessionId, ChatMessage.ROLE_USER, question,
                     null, null, null, null, null, null);
-            refs = kbSearchClient.search(session.getKbId(), question, SEARCH_TOP_K);
+            // W6 Query 改写：多轮对话先消解指代再检索，失败自动回退原问题
+            searchQuery = queryRewriteService.rewrite(question, history);
+            refs = kbSearchClient.search(session.getKbId(), searchQuery, SEARCH_TOP_K);
             prompt = buildPrompt(refs, history, question);
         } catch (Exception e) {
             // 同步段失败：发 error 事件（若连接尚可用），并结束
@@ -91,13 +100,27 @@ public class RagChatService {
             return emitter;
         }
 
-        sendEvent(emitter, "start", Map.of("userMessageId", userMsg.getId()));
+        // W6 阈值兜底：Top1 语义相关度低于阈值说明库里大概率没有相关内容，
+        // 直接回复兜底话术，避免 LLM 硬编「一本正经的胡说八道」
+        Double top1Rerank = refs.isEmpty() ? null : refs.get(0).getRerankScore();
+        if (searchProperties.isFallbackEnabled() && top1Rerank != null
+                && top1Rerank < searchProperties.getRelevanceThreshold()) {
+            log.info("[阈值兜底] sessionId={}, top1 相关度 {} < {}，跳过 LLM 直接回复未找到",
+                    sessionId, String.format("%.4f", top1Rerank),
+                    searchProperties.getRelevanceThreshold());
+            return fallbackAnswer(emitter, session, sessionId, userMsg, refs, searchQuery);
+        }
+
+        // start 事件携带实际检索用查询（与用户原话不同即说明改写生效），前端调试页可见
+        sendEvent(emitter, "start", Map.of("userMessageId", userMsg.getId(), "searchQuery", searchQuery));
         sendEvent(emitter, "refs", refs);
 
         long startAt = System.currentTimeMillis();
         StringBuilder full = new StringBuilder();
         AtomicLong firstTokenAt = new AtomicLong(0);
         AtomicBoolean persisted = new AtomicBoolean(false);
+        // LLM 自身报错（区别于客户端断开）：该路径刻意不落 ASSISTANT 消息，供 onCompletion 分辨
+        AtomicBoolean streamFailed = new AtomicBoolean(false);
 
         Disposable disposable = chatClient.prompt().user(prompt).stream().content()
                 .subscribe(
@@ -108,6 +131,7 @@ public class RagChatService {
                         },
                         err -> {
                             // 流式段异常：不落 ASSISTANT 消息（用户消息保留，可重新提问），计数不计
+                            streamFailed.set(true);
                             String msg = err.getMessage() == null
                                     ? err.getClass().getSimpleName() : err.getMessage();
                             sendEvent(emitter, "error", Map.of("message", msg));
@@ -118,7 +142,7 @@ public class RagChatService {
                             // 流正常结束：异步落库 + done 事件
                             if (persisted.compareAndSet(false, true)) {
                                 ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg,
-                                        refs, full.toString(), startAt, firstTokenAt.get());
+                                        refs, full.toString(), startAt, firstTokenAt.get(), FALLBACK_MODEL);
                                 if (aiMsg != null) {
                                     sendEvent(emitter, "done", doneData(aiMsg));
                                 }
@@ -126,18 +150,47 @@ public class RagChatService {
                             emitter.complete();
                         });
 
-        // 客户端断开/超时：取消上游订阅，已生成内容照常落库
-        emitter.onCompletion(() -> disposable.dispose());
+        // 客户端断开：取消上游订阅。此时 Flux 的完成回调不会再触发，需在此兜底落库已生成内容，
+        // 否则用户中断后重进会话看不到上一次的部分回答（LLM 报错路径由 streamFailed 排除）。
+        emitter.onCompletion(() -> {
+            disposable.dispose();
+            if (!streamFailed.get() && persisted.compareAndSet(false, true)) {
+                persistAssistant(session, sessionId, userMsg, refs, full.toString(),
+                        startAt, firstTokenAt.get(), FALLBACK_MODEL);
+                log.info("[流式问答] 连接提前断开，已落库已生成内容 sessionId={}, 输出{}字",
+                        sessionId, full.length());
+            }
+        });
         emitter.onTimeout(() -> {
             if (persisted.compareAndSet(false, true)) {
                 ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg,
-                        refs, full.toString(), startAt, firstTokenAt.get());
+                        refs, full.toString(), startAt, firstTokenAt.get(), FALLBACK_MODEL);
                 if (aiMsg != null) {
                     sendEvent(emitter, "done", doneData(aiMsg));
                 }
             }
             emitter.complete();
         });
+        return emitter;
+    }
+
+    /**
+     * 阈值兜底路径：检索 Top1 相关度低于阈值时，以固定话术代替 LLM 生成，
+     * 复用同一 SSE 事件协议（start → refs → delta → done），消息照常落库保证会话连续。
+     */
+    private SseEmitter fallbackAnswer(SseEmitter emitter, ChatSession session, Long sessionId,
+                                      ChatMessage userMsg, List<RefVO> refs, String searchQuery) {
+        sendEvent(emitter, "start", Map.of("userMessageId", userMsg.getId(), "searchQuery", searchQuery));
+        sendEvent(emitter, "refs", refs);
+        long startAt = System.currentTimeMillis();
+        String answer = "知识库中未找到与该问题相关的内容，请换个问法，或先上传相关文档。";
+        sendEvent(emitter, "delta", Map.of("text", answer));
+        ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg, refs, answer,
+                startAt, System.currentTimeMillis(), NO_RELEVANCE_MODEL);
+        if (aiMsg != null) {
+            sendEvent(emitter, "done", doneData(aiMsg));
+        }
+        emitter.complete();
         return emitter;
     }
 
@@ -155,13 +208,14 @@ public class RagChatService {
 
     /** 流结束/连接中断后落库 ASSISTANT 消息并更新会话，返回落库后的消息 */
     private ChatMessage persistAssistant(ChatSession session, Long sessionId, ChatMessage userMsg,
-                                         List<RefVO> refs, String answer, long startAt, long firstTokenAt) {
+                                         List<RefVO> refs, String answer, long startAt, long firstTokenAt,
+                                         String model) {
         try {
             long latency = System.currentTimeMillis() - startAt;
             Integer firstToken = firstTokenAt > 0 ? (int) (firstTokenAt - startAt) : null;
             String answerText = answer.isBlank() ? "（生成中断，无内容返回）" : answer;
             ChatMessage aiMsg = saveMessage(sessionId, ChatMessage.ROLE_ASSISTANT, answerText,
-                    toJson(refs), FALLBACK_MODEL,
+                    toJson(refs), model,
                     TokenEstimator.estimate(buildPrompt(refs, recentHistory(sessionId), "")),
                     TokenEstimator.estimate(answerText), (int) latency, firstToken);
             session.setMessageCount(session.getMessageCount() + 2);

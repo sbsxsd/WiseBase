@@ -23,6 +23,12 @@ public class SearchHitVO {
     /** RRF 融合得分（多路排名倒数之和，仅用于排序展示，无绝对含义） */
     private Double score;
 
+    /**
+     * Rerank 精排语义相关度（0~1，有绝对含义，阈值兜底依据）。
+     * 精排关闭或失败降级时为 null（jackson non_null 不输出该字段）。
+     */
+    private Double rerankScore;
+
     public static SearchHitVO from(KbChunk chunk, String docName, Double score) {
         SearchHitVO vo = new SearchHitVO();
         vo.setChunkId(chunk.getId());

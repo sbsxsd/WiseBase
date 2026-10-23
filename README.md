@@ -16,7 +16,8 @@
 | **M1-W3** | 向量化入库（Milvus）、BM25 索引（ES）、混合检索（RRF） | ✅ 已完成 |
 | **M1-W4** | RAG 问答链路、SSE 流式、会话管理、引用溯源 | ✅ 已完成 |
 | **M2-W5** | RabbitMQ 三段式异步管道、幂等消费、延迟重试、死信、手动重试 | ✅ 已完成 |
-| M2 | 混合检索调优（Rerank/Query改写/评测集）、微服务拆分、多租户隔离 | ⬜ 待开发 |
+| **M2-W6** | 检索调优：50 条评测集、BGE-Rerank 精排、语义切片、Query 改写、阈值兜底 | ✅ 已完成 |
+| M2 | 微服务拆分、多租户隔离（知识库 owner 维度） | ⬜ 待开发 |
 | M3 | Function Calling、MCP Server、定时简报、上线部署、压测 | ⬜ 待开发 |
 
 > 完整设计与迭代计划见上级目录 `WiseBase项目设计文档.md`
@@ -243,7 +244,7 @@ wisebase:
 | GET | `/api/kb?pageNum=&pageSize=&keyword=&visibility=` | 知识库分页列表 |
 | GET | `/api/kb/{id}` | 知识库详情 |
 | PUT | `/api/kb/{id}` | 更新知识库 |
-| DELETE | `/api/kb/{id}` | 删除知识库（软删，级联软删其下文档） |
+| DELETE | `/api/kb/{id}` | 删除知识库（级联清理其下文档的 Milvus/ES 索引、切片、MinIO 对象后软删） |
 | POST | `/api/kb/{kbId}/documents` | 上传文档（multipart，字段名 `file`），同步完成解析切片 |
 | GET | `/api/kb/{kbId}/documents?status=&keyword=` | 文档分页列表 |
 | GET | `/api/documents/{id}/chunks` | 查看切片明细（调优/验收用） |
@@ -381,8 +382,42 @@ failReason 完整记录阶段与原因；恢复 Key 后手动重试 `POST /api/d
   `Name for argument of type [...] not specified`
 - **分支**：`main` 主干 / `feat-xxx` 功能分支，按周合并
 
-## 下一步（M2 第 6 周：检索调优）
-1. 语义切片策略（SEMANTIC 补齐实现）
-2. RRF 融合 + BGE-Rerank 重排
-3. Query 改写（多轮指代消解）
-4. 自建 50 条评测集，出检索优化前后对比数据；检索调试页可见各阶段分数
+## 检索调优与量化评测（M2-W6）
+
+**评测方法**：50 条评测集（`wisebase-kb/src/test/resources/eval/eval-set.json`），4 类 query——
+15 条精确词命中（考察 BM25/RRF）、15 条语义改述（考察向量召回）、10 条多轮指代（raw/resolved 双跑，量化 Query 改写收益）、
+10 条超范围问题（统计误答率，考察阈值兜底）。标注用 `docName + mustInclude 关键词`，不绑定切片序号，切片策略变更后依然可复测。
+
+```bash
+# 需先启动 auth/kb 服务并保证评测语料已入库；报告输出 docs/eval/report-{tag}.json
+mvn test -pl wisebase-kb -Dtest=SearchEvalRunner -Deval=true -Deval.tag=baseline
+```
+
+**三轮实测对比**（同一 19 片语料库，TopK=5）：
+
+| 指标 | 基线 RRF | +Rerank 精排 | +语义切片 |
+|---|---|---|---|
+| Recall@5（精确词） | 100% | 100% | 100% |
+| MRR（语义改述） | 0.878 | **0.967** | 0.956 |
+| Recall@5（指代问题·未改写） | 80% | 90% | **100%** |
+| MRR（指代问题·改写后） | 0.850 | **1.000** | 1.000 |
+| 超范围误答率（返回非空） | 100% | 100% | 100% |
+
+> 误答率 100% 正是阈值兜底要解决的问题：RRF 分数是排名倒数之和、无绝对含义，
+> 而 Rerank 的 relevance_score（0~1）有绝对含义——实测库内命中 Top1 最低 0.0224、超范围最高 0.0085，
+> 阈值取 0.015 后超范围问题在问答链路直接回复「未找到相关内容」，不再调用 LLM（实测零 token 消耗）。
+
+**W6 落地的四项优化**：
+1. **BGE-Rerank 精排**：召回量扩大到 20 条整体送排，超时/失败自动降级 RRF 顺序（`RerankService`）
+2. **语义切片**：相邻句向量相似度低于 mean-std 处判定话题边界，Embedding 失败降级递归切片（`SemanticSliceStrategy`）
+3. **Query 改写**：结合最近 3 轮对话消解指代（「进水了还保吗」→「星尘 XD-200 便携咖啡机进水了还能保修吗」），失败回退原问题（`QueryRewriteService`）
+4. **阈值兜底**：Top1 相关度 < 0.015 时不调 LLM 直接回复，SSE 事件协议不变（`RagChatService`）
+
+**检索调试页**（前端 `/debug`）现展示 RRF 分数与精排相关度双指标，低于阈值的命中标红；
+聊天页在 Query 改写生效时于回答下方展示「检索改写: ...」提示。
+
+## 下一步（M2 第 7 周+）
+1. 微服务边界固化为独立部署单元（网关、注册中心）
+2. 知识库 owner 维度访问控制 + visibility 落地
+3. Token 真实计量（替换 TokenEstimator 估算）
+4. MQ 管道增强：发布确认、确定性错误短路、指数退避

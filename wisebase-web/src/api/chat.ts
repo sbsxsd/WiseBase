@@ -43,6 +43,8 @@ export interface ChatMsg {
   latencyMs?: number
   firstTokenMs?: number
   feedback?: number | null
+  /** W6：实际送检索的改写查询（与用户原话不同时前端展示，便于观察 Query 改写效果） */
+  searchQuery?: string
   /** 前端临时标记：该条助手消息正在流式生成 */
   streaming?: boolean
 }
@@ -69,8 +71,14 @@ export function sendFeedback(messageId: number, feedback: 1 | -1) {
 }
 
 // ============ SSE 流式问答 ============
+/** start 事件数据：userMessageId + W6 新增的实际检索查询 */
+export interface AskStartInfo {
+  userMessageId: number
+  searchQuery?: string
+}
+
 export interface AskHandlers {
-  onStart?(userMessageId: number): void
+  onStart?(info: AskStartInfo): void
   onRefs?(refs: ChatRef[]): void
   onDelta?(text: string): void
   onDone?(info: DoneInfo): void
@@ -113,9 +121,11 @@ export async function askSSE(sessionId: number, question: string, handlers: AskH
         return
       }
       switch (ev.event) {
-        case 'start':
-          handlers.onStart?.((data as { userMessageId: number })?.userMessageId ?? 0)
+        case 'start': {
+          const info = (data ?? {}) as AskStartInfo
+          handlers.onStart?.({ userMessageId: info.userMessageId ?? 0, searchQuery: info.searchQuery })
           break
+        }
         case 'refs':
           handlers.onRefs?.(data as ChatRef[])
           break
