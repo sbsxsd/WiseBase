@@ -23,6 +23,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -39,8 +46,8 @@ import java.util.stream.Collectors;
  * BGE-Reranker-v2-M3 交叉编码精排，取语义相关度最高的 topK 条。
  * relevance_score（0~1）有绝对含义，供阈值兜底判断「库里是否真的有相关内容」。
  *
- * <p>失败策略：任一路召回失败则整体失败（检索语义要求两路一致可用）；
- * 精排失败/超时仅降级为 RRF 顺序并告警，不影响检索可用性。
+ * <p>失败策略：双路召回并行执行，单路失败降级为另一路并告警（检索仍可用），
+ * 两路都失败才整体失败；精排失败/超时仅降级为 RRF 顺序并告警。
  */
 @Slf4j
 @Service
@@ -49,6 +56,22 @@ public class HybridSearchService {
 
     /** RRF 常数：平滑排名差距，避免单路头部结果独大 */
     private static final double RRF_K = 60.0;
+
+    /** 单路召回等待上限（毫秒）：超过视为该路失败并降级，避免下游挂起拖死检索请求 */
+    private static final long RECALL_TIMEOUT_MS = 8000L;
+
+    /** 召回线程命名序号（仅用于日志可读性） */
+    private static final AtomicInteger RECALL_THREAD_SEQ = new AtomicInteger();
+
+    /**
+     * 双路召回并行池：召回是阻塞 IO（Embedding HTTP + Milvus gRPC + ES HTTP），
+     * 用独立命名线程池而非 ForkJoinPool.commonPool，避免阻塞公共池并便于日志排查。
+     */
+    private static final ExecutorService RECALL_EXECUTOR = Executors.newFixedThreadPool(8, r -> {
+        Thread t = new Thread(r, "wb-recall-" + RECALL_THREAD_SEQ.incrementAndGet());
+        t.setDaemon(true);
+        return t;
+    });
 
     private final KnowledgeBaseService knowledgeBaseService;
     private final EmbeddingService embeddingService;
@@ -68,12 +91,35 @@ public class HybridSearchService {
         // 精排开启时召回量扩大到 recall-size，融合后整体送排；关闭时保持原状直取 topK
         int recallSize = rerankOn ? Math.max(topK, rerankProperties.getRecallSize()) : topK;
 
-        // 双路召回：查询文本向量化 + Milvus ANN；BM25 走 ik_smart 查询分词
-        float[] queryVector = embeddingService.embed(request.getQuery());
+        // 双路召回并行：向量路（查询向量化 + Milvus ANN）与关键词路（ik_smart BM25）互不依赖
+        CompletableFuture<List<MilvusRepository.VectorHit>> vectorFuture = CompletableFuture.supplyAsync(() -> {
+            float[] queryVector = embeddingService.embed(request.getQuery());
+            return milvusRepository.search(kbId, tenantId, queryVector, recallSize);
+        }, RECALL_EXECUTOR);
+        CompletableFuture<List<EsRepository.EsHit>> esFuture = CompletableFuture.supplyAsync(
+                () -> esRepository.search(kbId, tenantId, request.getQuery(), recallSize), RECALL_EXECUTOR);
+
+        Recall<List<MilvusRepository.VectorHit>> vectorRecall = await(vectorFuture);
+        Recall<List<EsRepository.EsHit>> esRecall = await(esFuture);
+        if (vectorRecall.hits() == null && esRecall.hits() == null) {
+            log.error("[混合检索] 双路召回均失败 kbId={}, 向量路={}, 关键词路={}",
+                    kbId, brief(vectorRecall.error()), brief(esRecall.error()));
+            throw new BusinessException(ErrorCode.SEARCH_FAILED, "检索服务暂时不可用，请稍后重试");
+        }
+        // 单路失败降级为另一路：索引单点抖动不应让整个问答不可用
+        String recallMode = "双路";
+        if (vectorRecall.hits() == null) {
+            log.warn("[混合检索] 向量路召回失败，降级为仅关键词召回 kbId={}：{}",
+                    kbId, brief(vectorRecall.error()));
+            recallMode = "仅关键词(降级)";
+        } else if (esRecall.hits() == null) {
+            log.warn("[混合检索] 关键词路召回失败，降级为仅向量召回 kbId={}：{}",
+                    kbId, brief(esRecall.error()));
+            recallMode = "仅向量(降级)";
+        }
         List<MilvusRepository.VectorHit> vectorHits =
-                milvusRepository.search(kbId, tenantId, queryVector, recallSize);
-        List<EsRepository.EsHit> esHits =
-                esRepository.search(kbId, tenantId, request.getQuery(), recallSize);
+                vectorRecall.hits() == null ? List.of() : vectorRecall.hits();
+        List<EsRepository.EsHit> esHits = esRecall.hits() == null ? List.of() : esRecall.hits();
 
         // RRF 融合：rank 从 1 计
         Map<Long, Double> fused = new HashMap<>();
@@ -141,10 +187,36 @@ public class HybridSearchService {
             vo.setRerankScore(rerankScores.get(chunkId));
             result.add(vo);
         }
-        log.info("[混合检索] kbId={}, query={}, 向量路 {} 条 / 关键词路 {} 条 → 融合 {} 条 → {} 返回 {} 条",
-                kbId, request.getQuery(), vectorHits.size(), esHits.size(), fusedChunkIds.size(),
+        log.info("[混合检索] kbId={}, query={}, 召回={}, 向量路 {} 条 / 关键词路 {} 条 → 融合 {} 条 → {} 返回 {} 条",
+                kbId, request.getQuery(), recallMode, vectorHits.size(), esHits.size(), fusedChunkIds.size(),
                 rerankScores.isEmpty() ? "RRF(降级)" : "精排", result.size());
         return result;
+    }
+
+    /** 单路召回结果：hits 为 null 表示该路失败（异常或超时，原因见 error） */
+    private record Recall<T>(T hits, Throwable error) {
+    }
+
+    /** 等待单路召回，失败或超时都不抛出，交由调用方决定降级策略 */
+    private <T> Recall<T> await(CompletableFuture<T> future) {
+        try {
+            return new Recall<>(future.get(RECALL_TIMEOUT_MS, TimeUnit.MILLISECONDS), null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Recall<>(null, e);
+        } catch (ExecutionException e) {
+            return new Recall<>(null, e.getCause() == null ? e : e.getCause());
+        } catch (TimeoutException e) {
+            return new Recall<>(null, new TimeoutException("单路召回超时 " + RECALL_TIMEOUT_MS + "ms"));
+        }
+    }
+
+    /** 异常简述（日志用） */
+    private String brief(Throwable e) {
+        if (e == null) {
+            return "未知";
+        }
+        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
     }
 
     private Long currentTenantId() {

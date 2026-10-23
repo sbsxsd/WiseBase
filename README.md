@@ -289,9 +289,10 @@ $env:SILICONFLOW_API_KEY = "sk-xxxx"   # 未设置时管道会在 EMBEDDING 阶�
 任一索引端清理失败即终止，避免新旧切片并存导致检索重复命中。
 
 **混合检索**（`POST /api/search`）：
-- 双路召回：Milvus ANN（ef=128）+ ES BM25（match 走 ik_smart）
+- 双路召回并行：Milvus ANN（ef=128，含查询向量化）与 ES BM25（match 走 ik_smart）互不依赖，走独立命名线程池并行执行（单路等待上限 8s）
+- 容错降级：单路失败/超时降级为另一路并 `warn` 告警（检索仍可用），两路都失败才整体失败（错误码 1211）
 - RRF 融合：`score = Σ 1/(60 + rank)`，只依赖排名不依赖原始分数量纲，双路同时命中的切片自然靠前
-- 回表补全：按 chunk_id 批量查 MySQL 组装内容与文档名；两路任一失败整体失败（错误码 1211/1203/1204）
+- 回表补全：按 chunk_id 批量查 MySQL 组装内容与文档名；索引已删的切片跳过（清理竞态兜底）
 
 ```bash
 curl -X POST http://localhost:8082/api/search \
