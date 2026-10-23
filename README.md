@@ -362,8 +362,16 @@ SSE 心跳保活（本机开发无需，部署 Nginx 后补）。
 **失败链路实测**：无效 API Key 注入 → EMBEDDING 停留 92s（3 次重试 × 30s）→ 死信落 FAILED，
 failReason 完整记录阶段与原因；恢复 Key 后手动重试 `POST /api/documents/{id}/retry` → 4.3s 回到 COMPLETED。
 
-**W5 刻意简化**（后续迭代补齐）：重试间隔固定 30s（可做指数退避）、Publisher Confirm 发布确认（当前仅在投递异常时降级落 FAILED）、
-非确定性/确定性错误分类重试（当前统一重试 3 次）、文档状态可视化前端（W6+）。
+**投递可靠性与并发**（W7 补强）：
+- **Publisher Confirm**：`publisher-confirm-type: correlated` + `mandatory`，每次投递带 docId（消息头 + CorrelationData）。
+  Broker 未确认或消息不可路由时回调补偿，把仍处非终态的文档落 FAILED（已完成的文档不覆盖），
+  避免"消息没进队列 → 无人推进 → 文档静默停在 UPLOADED/PARSING"；`publisher-returns` 同时捕获不可路由消息。
+- **并发可配**：消费者并发数与 prefetch 由 `wisebase.mq.concurrent-consumers` / `prefetch-count` 控制，默认 1（串行削峰）。
+- **解析超时**：Tika 2.9 标准解析器不消费 ParseContext 超时设置，故在解析外层用「固定线程池 + 有界等待（120s）」保护，
+  畸形文件不会长期阻塞消费者线程（局限：阻塞中的解析线程无法真正中断，池大小固定为 4）。
+
+**W5 刻意简化**（后续迭代补齐）：重试间隔固定 30s（可做指数退避）、
+非确定性/确定性错误分类重试（当前统一重试 3 次）。
 
 ## 开发约定
 
@@ -421,4 +429,5 @@ mvn test -pl wisebase-kb -Dtest=SearchEvalRunner -Deval=true -Deval.tag=baseline
 1. 微服务边界固化为独立部署单元（网关、注册中心）
 2. 知识库 owner 维度访问控制 + visibility 落地
 3. Token 真实计量（替换 TokenEstimator 估算）
-4. MQ 管道增强：发布确认、确定性错误短路、指数退避
+4. MQ 管道增强：确定性错误短路、指数退避（发布确认已完成）
+5. 索引侧补强：Milvus 加 doc_id/version、Embedding 内容 hash 缓存、三端一致性对账任务

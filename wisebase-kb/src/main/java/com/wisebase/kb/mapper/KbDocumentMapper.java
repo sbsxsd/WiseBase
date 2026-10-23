@@ -49,6 +49,15 @@ public interface KbDocumentMapper extends BaseMapper<KbDocument> {
             + "retry_count = retry_count + 1, update_time = NOW() WHERE id = #{docId} AND deleted = 0")
     int markFailed(@Param("docId") Long docId, @Param("reason") String reason);
 
+    /**
+     * 投递失败补偿：仅当文档仍在非终态时落 FAILED。
+     * 用于 Publisher Confirm 补偿——消息没进队列就不会有消费者推进它，文档会静默停在
+     * UPLOADED/PARSING/... 等非终态；而已完成或已失败的文档不应被覆盖。
+     */
+    @Update("UPDATE kb_document SET status = 'FAILED', fail_reason = #{reason}, update_time = NOW() "
+            + "WHERE id = #{docId} AND deleted = 0 AND status NOT IN ('COMPLETED', 'FAILED')")
+    int markFailedIfUnfinished(@Param("docId") Long docId, @Param("reason") String reason);
+
     /** 重置为待处理，用于手动重试 */
     @Update("UPDATE kb_document SET status = 'UPLOADED', fail_reason = NULL, update_time = NOW() "
             + "WHERE id = #{docId} AND deleted = 0")

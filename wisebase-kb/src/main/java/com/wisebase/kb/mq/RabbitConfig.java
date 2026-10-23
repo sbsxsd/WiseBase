@@ -1,16 +1,22 @@
 package com.wisebase.kb.mq;
 
+import com.wisebase.kb.mapper.KbDocumentMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.ExchangeBuilder;
+import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
+import org.springframework.boot.autoconfigure.amqp.RabbitTemplateCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -30,13 +36,23 @@ import org.springframework.context.annotation.Configuration;
  * <p>为什么每阶段一条重试队列：RabbitMQ 死信回路由只能用「队列级固定 DLK」或「消息原 routing key」。
  * 重试消息的原 routing key 是 doc.{stage}.retry，无法路由回业务队列，
  * 因此每阶段独立重试队列并显式声明 DLK，语义清晰且无需额外转发。
+ *
+ * <p>投递可靠性（W7）：开启 correlated publisher confirm + mandatory，
+ * Broker 未确认或消息不可路由时由 {@link #publisherConfirmCustomizer} 补偿落 FAILED。
  */
+@Slf4j
 @Configuration
 @RequiredArgsConstructor
 public class RabbitConfig {
 
     public static final String EXCHANGE = "kb.doc.exchange";
     public static final String DLX_EXCHANGE = "kb.doc.dlx";
+
+    /** 消息头：投递时写入 docId，供 confirm/return 补偿回调定位文档 */
+    public static final String HEADER_DOC_ID = "wb-doc-id";
+
+    /** fail_reason 列长度 512，补偿原因截断上限（留出前缀与编码余量） */
+    private static final int MAX_FAIL_REASON = 400;
 
     public static final String QUEUE_PARSE = "kb.doc.parse";
     public static final String QUEUE_SLICE = "kb.doc.slice";
@@ -168,8 +184,9 @@ public class RabbitConfig {
     }
 
     /**
-     * 监听容器：手动 ACK（消费结果完全由代码控制）+ prefetch=1（处理完再取，削峰语义）。
-     * 并发默认 1，向量阶段是外部 API 瓶颈，多并发收益有限且易触发限流。
+     * 监听容器：手动 ACK（消费结果完全由代码控制）+ prefetch 默认 1（处理完再取，削峰语义）。
+     * 并发数与 prefetch 均可在 wisebase.mq 下配置，压测吞吐时按下游瓶颈调整
+     * （默认并发 1：向量化是外部 API 瓶颈，多并发易触发限流）。
      */
     @Bean
     public SimpleRabbitListenerContainerFactory docListenerFactory(ConnectionFactory connectionFactory,
@@ -178,7 +195,69 @@ public class RabbitConfig {
         factory.setConnectionFactory(connectionFactory);
         factory.setMessageConverter(jacksonMessageConverter);
         factory.setAcknowledgeMode(org.springframework.amqp.core.AcknowledgeMode.MANUAL);
-        factory.setPrefetchCount(1);
+        factory.setPrefetchCount(mqProperties.getPrefetchCount());
+        factory.setConcurrentConsumers(mqProperties.getConcurrentConsumers());
+        factory.setMaxConcurrentConsumers(mqProperties.getConcurrentConsumers());
         return factory;
+    }
+
+    /**
+     * Publisher Confirm 补偿（W7）：mandatory + correlated confirm 后，
+     * 「Broker 未确认」或「消息不可路由」都意味着消息没能进入队列，不会有消费者被触发，
+     * 文档将静默停在非终态（前端无限轮询），因此这里直接落 FAILED 供手动重试。
+     */
+    @Bean
+    public RabbitTemplateCustomizer publisherConfirmCustomizer(KbDocumentMapper documentMapper) {
+        return template -> {
+            template.setMandatory(true);
+            // 不可路由：消息未匹配任何队列被退回（队列/绑定缺失等配置问题）
+            template.setReturnsCallback(returned -> {
+                Long docId = docIdOf(returned.getMessage());
+                log.error("[管道] 消息不可路由被退回，exchange={}, rk={}, docId={}, reply={}",
+                        returned.getExchange(), returned.getRoutingKey(), docId, returned.getReplyText());
+                compensate(documentMapper, docId, "消息不可路由：" + returned.getReplyText());
+            });
+            // Broker 未确认：exchanges/queues 持久化写入失败等
+            template.setConfirmCallback((correlationData, ack, cause) -> {
+                if (ack) {
+                    return;
+                }
+                Long docId = docIdOf(correlationData);
+                log.error("[管道] Broker 未确认投递，docId={}, cause={}", docId, cause);
+                compensate(documentMapper, docId, "Broker 未确认投递：" + cause);
+            });
+        };
+    }
+
+    /** 投递补偿：仅当文档处于非终态时落 FAILED（已完成/已失败的文档不被覆盖） */
+    private void compensate(KbDocumentMapper documentMapper, Long docId, String reason) {
+        if (docId == null) {
+            log.error("[管道] 投递失败但无法从消息中解析 docId，无法补偿");
+            return;
+        }
+        String text = reason.length() <= MAX_FAIL_REASON ? reason : reason.substring(0, MAX_FAIL_REASON);
+        int updated = documentMapper.markFailedIfUnfinished(docId, "任务投递失败（" + text + "）");
+        if (updated > 0) {
+            log.error("[管道] 投递失败补偿完毕：docId={} 已落 FAILED，可通过重试接口重新处理", docId);
+        }
+    }
+
+    private Long docIdOf(Message message) {
+        return parseDocId(message.getMessageProperties().getHeader(HEADER_DOC_ID));
+    }
+
+    private Long docIdOf(CorrelationData correlationData) {
+        return correlationData == null ? null : parseDocId(correlationData.getId());
+    }
+
+    private Long parseDocId(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return Long.valueOf(String.valueOf(raw));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }

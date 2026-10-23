@@ -17,4 +17,13 @@ public class MqProperties {
 
     /** 首次失败后的最大自动重试次数，耗尽后进死信队列统一落 FAILED */
     private int maxRetry = 3;
+
+    /**
+     * 消费者并发数：向量化与索引是外部 API / 中间件瓶颈，默认 1（串行削峰）。
+     * 压测吞吐时可按下游限流与 CPU 情况调大（如 2~4），注意 Embedding API 的并发限制。
+     */
+    private int concurrentConsumers = 1;
+
+    /** 每个消费者的预取条数（手动 ACK 下的在途上限）：1 = 处理完再取，保持削峰语义 */
+    private int prefetchCount = 1;
 }
