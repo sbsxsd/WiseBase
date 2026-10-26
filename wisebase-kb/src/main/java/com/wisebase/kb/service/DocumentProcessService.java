@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.toolkit.Db;
 import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
 import com.wisebase.common.util.IdGenerator;
+import com.wisebase.kb.embedding.EmbeddingCacheService;
 import com.wisebase.kb.embedding.EmbeddingService;
 import com.wisebase.kb.entity.KbChunk;
 import com.wisebase.kb.entity.KbDocument;
@@ -72,6 +73,7 @@ public class DocumentProcessService {
     private final SliceStrategyFactory sliceStrategyFactory;
     private final VectorCleaner vectorCleaner;
     private final EmbeddingService embeddingService;
+    private final EmbeddingCacheService embeddingCacheService;
     private final MilvusRepository milvusRepository;
     private final EsRepository esRepository;
 
@@ -154,6 +156,8 @@ public class DocumentProcessService {
             // 向量主键在切片时即确定，索引阶段写 Milvus 时直接复用，避免回表更新
             entity.setVectorId(IdGenerator.nextIdStr());
             entity.setVersion(document.getVersion());
+            // 内容 hash（W8 Embedding 缓存键）：切片时算好落库，索引阶段与对账补齐共用
+            entity.setContentHash(EmbeddingCacheService.sha256Hex(chunk.content()));
             entities.add(entity);
         }
         Db.saveBatch(entities, BATCH_SIZE);
@@ -184,8 +188,28 @@ public class DocumentProcessService {
             throw new BusinessException(ErrorCode.DOC_SLICE_FAILED, "切片数据缺失，无法向量化");
         }
 
-        List<float[]> vectors = embeddingService.embedAll(
-                chunks.stream().map(KbChunk::getContent).toList());
+        List<String> hashes = chunks.stream().map(KbChunk::getContentHash).toList();
+        // W8 Embedding 缓存：命中直接复用，仅对未命中的切片外呼（重跑/重试场景显著降本）
+        List<float[]> cached = embeddingCacheService.getCached(hashes);
+        List<Integer> missIdx = new ArrayList<>();
+        for (int i = 0; i < cached.size(); i++) {
+            if (cached.get(i) == null) {
+                missIdx.add(i);
+            }
+        }
+        if (!missIdx.isEmpty()) {
+            List<float[]> fresh = embeddingService.embedAll(missIdx.stream()
+                    .map(i -> chunks.get(i).getContent()).toList());
+            for (int j = 0; j < missIdx.size(); j++) {
+                cached.set(missIdx.get(j), fresh.get(j));
+            }
+            embeddingCacheService.putAll(hashes, cached);
+            log.info("[管道] 向量化完成 docId={}, 共 {} 片, 缓存命中 {} 片, 外呼 {} 片",
+                    docId, chunks.size(), chunks.size() - missIdx.size(), missIdx.size());
+        } else {
+            log.info("[管道] 向量化完成 docId={}, 共 {} 片, 全部缓存命中（零外呼）", docId, chunks.size());
+        }
+        List<float[]> vectors = cached;
 
         documentMapper.updateStatus(docId, DocStatus.INDEXING.getValue());
         List<MilvusRepository.VectorRow> rows = new ArrayList<>(chunks.size());
@@ -193,6 +217,7 @@ public class DocumentProcessService {
         for (int i = 0; i < chunks.size(); i++) {
             KbChunk chunk = chunks.get(i);
             rows.add(new MilvusRepository.VectorRow(chunk.getVectorId(), chunk.getId(),
+                    chunk.getDocId(), chunk.getVersion() == null ? 1L : chunk.getVersion().longValue(),
                     chunk.getKbId(), chunk.getTenantId(), vectors.get(i)));
             esDocs.add(new EsRepository.EsChunkDoc(chunk.getId(), chunk.getDocId(),
                     chunk.getKbId(), chunk.getTenantId(), chunk.getSeq(), chunk.getContent()));

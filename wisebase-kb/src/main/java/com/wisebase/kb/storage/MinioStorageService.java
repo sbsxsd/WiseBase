@@ -6,16 +6,21 @@ import com.wisebase.kb.config.MinioProperties;
 import io.minio.GetObjectArgs;
 import io.minio.GetObjectResponse;
 import io.minio.GetPresignedObjectUrlArgs;
+import io.minio.ListObjectsArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
+import io.minio.Result;
 import io.minio.StatObjectArgs;
 import io.minio.http.Method;
+import io.minio.messages.Item;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -114,5 +119,29 @@ public class MinioStorageService {
             log.error("[对象存储] 生成预签名链接失败 key={}", objectKey, e);
             throw new BusinessException(ErrorCode.FILE_STORAGE_ERROR, "生成下载链接失败");
         }
+    }
+
+    /**
+     * 按前缀列出对象 Key（三端对账巡检用，recursive 全量遍历该前缀下的对象）。
+     * prefix 传空串列出整个 bucket。
+     */
+    public List<String> listByPrefix(String prefix) {
+        List<String> keys = new ArrayList<>();
+        try {
+            Iterable<Result<Item>> results = minioClient.listObjects(ListObjectsArgs.builder()
+                    .bucket(properties.getBucket())
+                    .prefix(prefix == null ? "" : prefix)
+                    .recursive(true)
+                    .build());
+            for (Result<Item> result : results) {
+                Item item = result.get();
+                if (!item.isDir() && item.objectName() != null) {
+                    keys.add(item.objectName());
+                }
+            }
+        } catch (Exception e) {
+            throw new BusinessException(ErrorCode.FILE_STORAGE_ERROR, "列出对象失败：" + e.getMessage());
+        }
+        return keys;
     }
 }

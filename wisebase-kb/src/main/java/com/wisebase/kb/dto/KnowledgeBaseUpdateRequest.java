@@ -34,6 +34,7 @@ public class KnowledgeBaseUpdateRequest {
     @Max(value = 500, message = "重叠长度不能超过 500")
     private Integer sliceOverlap;
 
-    @Pattern(regexp = "PRIVATE|TENANT|PUBLIC", message = "可见性只能是 PRIVATE/TENANT/PUBLIC")
+    /** 可见性：PRIVATE（仅创建者）/ TENANT（租户内可读） */
+    @Pattern(regexp = "PRIVATE|TENANT", message = "可见性只能是 PRIVATE 或 TENANT")
     private String visibility;
 }

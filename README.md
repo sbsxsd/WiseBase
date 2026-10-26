@@ -17,7 +17,8 @@
 | **M1-W4** | RAG 问答链路、SSE 流式、会话管理、引用溯源 | ✅ 已完成 |
 | **M2-W5** | RabbitMQ 三段式异步管道、幂等消费、延迟重试、死信、手动重试 | ✅ 已完成 |
 | **M2-W6** | 检索调优：50 条评测集、BGE-Rerank 精排、语义切片、Query 改写、阈值兜底 | ✅ 已完成 |
-| M2 | 微服务拆分、多租户隔离（知识库 owner 维度） | ⬜ 待开发 |
+| **M2-W7** | SSE 前端可视化（Vite+Vue3+Element Plus）、文档状态轮询 | ✅ 已完成 |
+| **M2-W8** | 多租户加固：owner 隔离、RBAC/配额拦截、JWT secret 启动校验、Milvus doc_id/version + Embedding hash 缓存 + 三端对账 | ✅ 已完成（越权测试待跑） |
 | M3 | Function Calling、MCP Server、定时简报、上线部署、压测 | ⬜ 待开发 |
 
 > 完整设计与迭代计划见上级目录 `WiseBase项目设计文档.md`
@@ -425,9 +426,28 @@ mvn test -pl wisebase-kb -Dtest=SearchEvalRunner -Deval=true -Deval.tag=baseline
 **检索调试页**（前端 `/debug`）现展示 RRF 分数与精排相关度双指标，低于阈值的命中标红；
 聊天页在 Query 改写生效时于回答下方展示「检索改写: ...」提示。
 
-## 下一步（M2 第 7 周+）
+## W8 多租户加固（已完成）
+
+1. **owner 维度隔离 + visibility 分级**：`requireReadable`（PRIVATE 仅创建者可见、TENANT 租户内可读）/
+   `requireManageable`（创建者或 ADMIN 可写删）贯穿知识库、文档、检索、问答链路，越权按 KB_NOT_FOUND 返回不泄露存在性
+2. **RBAC 接口级鉴权**：common 模块 `@RequireRole` 注解 + AuthInterceptor 统一校验（取 JWT claim 中的 role），
+   管理接口 `POST /api/kb/reconcile/run` 仅 ADMIN
+3. **配额拦截**：上传校验租户存储余量（`SUM(file_size) > quota_storage` 拒绝）；问答前校验 Token 余量、
+   流结束原子累加 `tenant.used_token`（阈值兜底路径未调 LLM 不计）
+4. **JWT secret 启动校验**：`wisebase.auth.strict-secret=true` 时 secret 命中已知默认值清单拒绝启动，
+   开发环境默认仅告警；生产通过环境变量 `WISEBASE_AUTH_SECRET` + `WISEBASE_AUTH_STRICT=true` 启用
+5. **索引侧补强**：
+   - Milvus schema 增 `doc_id`/`version` 字段，按文档删除走 `deleteByDocId`（分区裁剪直删，无需回表反查）
+   - Embedding 内容 hash 缓存（Redis，key 带模型隔离、TTL 30 天），重跑/重试相同切片零外呼
+   - 三端一致性对账任务：每日凌晨 3 点（可配可关）+ 手动触发，Milvus/ES 多则删缺则补（Milvus 补齐走缓存）、
+     MinIO 派生对象孤儿清理、原文孤儿告警
+
+> 注意：Milvus 集合 schema 变更（新增 doc_id 字段），服务启动时会自动检测旧 schema 并 drop 重建，
+> **存量向量会丢失**，需重新上传文档或执行对账任务按 MySQL/缓存补齐（推荐直接重传）。
+
+## 下一步（M3）
 1. 微服务边界固化为独立部署单元（网关、注册中心）
-2. 知识库 owner 维度访问控制 + visibility 落地
+2. W8 收尾：越权测试用例（双账号互访/改删/检索过滤验证）、JWT 黑名单登出、登录失败限制
 3. Token 真实计量（替换 TokenEstimator 估算）
 4. MQ 管道增强：确定性错误短路、指数退避（发布确认已完成）
-5. 索引侧补强：Milvus 加 doc_id/version、Embedding 内容 hash 缓存、三端一致性对账任务
+5. 管理后台：配额调整、模型配置表驱动（`model_config`）、用量报表

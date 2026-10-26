@@ -24,10 +24,17 @@ public interface KnowledgeBaseService {
     PageResult<KnowledgeBaseVO> page(KnowledgeBaseQuery query);
 
     /**
-     * 校验知识库属于当前租户并返回实体；不存在或跨租户一律抛 KB_NOT_FOUND，
-     * 避免通过错误码差异探测他人数据是否存在。
+     * 可读取校验：PRIVATE 仅创建者可见，TENANT 租户内所有人可见。
+     * 不存在、跨租户、无可见权限一律抛 KB_NOT_FOUND，避免通过错误码差异探测他人数据是否存在。
+     * 用于详情、文档列表/切片查看、检索与问答链路。
      */
-    KnowledgeBase requireOwned(Long kbId);
+    KnowledgeBase requireReadable(Long kbId);
+
+    /**
+     * 可管理校验：仅创建者或 ADMIN 通过。
+     * 用于改删知识库、上传/重试/删除其下文档等写操作（TENANT 共享库对其余人只读）。
+     */
+    KnowledgeBase requireManageable(Long kbId);
 
     /** 文档数量增减（供文档服务调用） */
     void changeDocCount(Long kbId, int delta);

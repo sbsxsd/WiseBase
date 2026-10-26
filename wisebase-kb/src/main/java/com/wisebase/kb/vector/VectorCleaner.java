@@ -31,6 +31,9 @@ public class VectorCleaner {
     /**
      * 清理文档在 Milvus / ES 的索引数据（MySQL 切片行由调用方自行处理）
      *
+     * <p>Milvus 双路径删除：优先按 doc_id 直删（W8 新 schema，kb_id 命中分区裁剪），
+     * 再按 vector_id 反查删（兜底旧 schema 存量数据），一次冗余删除无害。
+     *
      * @return 清理的切片条数（无存量切片时为 0）
      */
     public int cleanByDoc(Long docId) {
@@ -42,6 +45,7 @@ public class VectorCleaner {
         List<String> vectorIds = chunks.stream()
                 .map(KbChunk::getVectorId).filter(Objects::nonNull).toList();
         List<Long> chunkIds = chunks.stream().map(KbChunk::getId).toList();
+        milvusRepository.deleteByDocId(chunks.get(0).getKbId(), docId);
         milvusRepository.deleteByVectorIds(vectorIds);
         esRepository.deleteByIds(chunkIds);
         log.info("[索引清理] docId={} 清理 Milvus {} 条 / ES {} 条", docId, vectorIds.size(), chunkIds.size());

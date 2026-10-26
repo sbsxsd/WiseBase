@@ -59,19 +59,21 @@ DROP TABLE IF EXISTS `knowledge_base`;
 CREATE TABLE `knowledge_base` (
     `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
     `tenant_id`       BIGINT       NOT NULL COMMENT '所属租户ID',
+    `owner_id`        BIGINT       NOT NULL DEFAULT 0 COMMENT '创建者用户ID（0=历史数据，仅 ADMIN 可管理）',
     `name`            VARCHAR(64)  NOT NULL COMMENT '知识库名称',
     `description`     VARCHAR(512) DEFAULT NULL COMMENT '描述',
     `embedding_model` VARCHAR(64)  NOT NULL DEFAULT 'BAAI/bge-m3' COMMENT '向量模型',
     `slice_strategy`  VARCHAR(20)  NOT NULL DEFAULT 'RECURSIVE' COMMENT '切片策略：RECURSIVE/SEMANTIC/FIXED',
     `slice_size`      INT          NOT NULL DEFAULT 512 COMMENT '切片长度(字符)',
     `slice_overlap`   INT          NOT NULL DEFAULT 64 COMMENT '切片重叠长度',
-    `visibility`      VARCHAR(20)  NOT NULL DEFAULT 'PRIVATE' COMMENT '可见性：PRIVATE/TENANT/PUBLIC',
+    `visibility`      VARCHAR(20)  NOT NULL DEFAULT 'PRIVATE' COMMENT '可见性：PRIVATE(仅创建者)/TENANT(租户内可读)；PUBLIC 暂不支持',
     `doc_count`       INT          NOT NULL DEFAULT 0 COMMENT '文档数量(冗余)',
     `create_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`         TINYINT      NOT NULL DEFAULT 0 COMMENT '逻辑删除',
     PRIMARY KEY (`id`),
-    KEY `idx_tenant` (`tenant_id`, `deleted`)
+    KEY `idx_tenant` (`tenant_id`, `deleted`),
+    KEY `idx_owner` (`owner_id`, `deleted`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '知识库表';
 
 -- =====================================================================
@@ -115,10 +117,12 @@ CREATE TABLE `kb_chunk` (
     `token_count` INT         NOT NULL DEFAULT 0 COMMENT 'Token数量',
     `vector_id`   VARCHAR(64) NOT NULL COMMENT 'Milvus主键',
     `version`     INT         NOT NULL DEFAULT 1 COMMENT '索引版本',
+    `content_hash` CHAR(64)   DEFAULT NULL COMMENT '切片内容SHA-256(Embedding缓存键,存量数据为NULL)',
     `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_doc_seq` (`doc_id`, `seq`),
-    KEY `idx_kb_tenant` (`kb_id`, `tenant_id`)
+    KEY `idx_kb_tenant` (`kb_id`, `tenant_id`),
+    KEY `idx_content_hash` (`content_hash`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '文档切片表';
 
 -- =====================================================================

@@ -51,6 +51,8 @@ wisebase:
   auth:
     enabled: true
     secret: ${WISEBASE_AUTH_SECRET:wisebase-dev-jwt-secret-key-please-change-32bytes}
+    # 严格模式：secret 为已知默认值时拒绝启动；生产置 true（P1-13 启动校验）
+    strict-secret: ${WISEBASE_AUTH_STRICT:false}
     expire-minutes: 720
     exclude-paths:
       - /api/chat/ping

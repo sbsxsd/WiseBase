@@ -12,9 +12,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import java.io.IOException;
+import java.util.Arrays;
 
 /**
  * 登录鉴权拦截器：校验 JWT 并写入 {@link UserContext}。
@@ -48,11 +50,36 @@ public class AuthInterceptor implements HandlerInterceptor {
         try {
             UserContext.LoginUser loginUser = jwtUtil.parseToken(token);
             UserContext.set(loginUser);
-            return true;
         } catch (BusinessException e) {
             writeUnauthorized(response, ErrorCode.TOKEN_INVALID);
             return false;
         }
+
+        // W8 RBAC：接口级角色校验（方法上的注解优先于类上的）
+        if (handler instanceof HandlerMethod handlerMethod) {
+            RequireRole requireRole = handlerMethod.getMethodAnnotation(RequireRole.class);
+            if (requireRole == null) {
+                requireRole = handlerMethod.getBeanType().getAnnotation(RequireRole.class);
+            }
+            if (requireRole != null && !roleMatches(requireRole.value())) {
+                log.warn("[鉴权] 角色不足 user={}, role={}, 需要={}",
+                        UserContext.getUsername(), UserContext.get() == null ? null : UserContext.get().role(),
+                        Arrays.toString(requireRole.value()));
+                writeUnauthorized(response, ErrorCode.FORBIDDEN);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 当前登录角色是否命中允许列表（不区分大小写） */
+    private boolean roleMatches(String[] allowed) {
+        UserContext.LoginUser user = UserContext.get();
+        if (user == null || user.role() == null) {
+            return false;
+        }
+        return Arrays.stream(allowed)
+                .anyMatch(r -> r.equalsIgnoreCase(user.role()));
     }
 
     @Override

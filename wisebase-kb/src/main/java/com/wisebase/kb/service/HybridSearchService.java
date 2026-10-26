@@ -85,7 +85,8 @@ public class HybridSearchService {
     public List<SearchHitVO> search(SearchRequest request) {
         Long kbId = request.getKbId();
         Long tenantId = currentTenantId();
-        knowledgeBaseService.requireOwned(kbId);
+        // 检索属读操作：PRIVATE 库仅创建者可检索，TENANT 共享库租户内均可检索
+        knowledgeBaseService.requireReadable(kbId);
         int topK = request.topK();
         boolean rerankOn = rerankProperties.isEnabled();
         // 精排开启时召回量扩大到 recall-size，融合后整体送排；关闭时保持原状直取 topK

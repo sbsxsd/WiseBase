@@ -43,6 +43,9 @@ public class KbChunk {
     /** 索引版本 */
     private Integer version;
 
+    /** 切片内容 SHA-256，Embedding 缓存键（存量数据为 NULL） */
+    private String contentHash;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
 }

@@ -9,6 +9,10 @@ import com.wisebase.chat.dto.RefVO;
 import com.wisebase.chat.entity.ChatMessage;
 import com.wisebase.chat.entity.ChatSession;
 import com.wisebase.chat.mapper.ChatMessageMapper;
+import com.wisebase.chat.mapper.TenantQuotaMapper;
+import com.wisebase.common.context.UserContext;
+import com.wisebase.common.exception.BusinessException;
+import com.wisebase.common.result.ErrorCode;
 import com.wisebase.common.util.TokenEstimator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -70,6 +74,7 @@ public class RagChatService {
 
     private final SessionService sessionService;
     private final ChatMessageMapper messageMapper;
+    private final TenantQuotaMapper tenantQuotaMapper;
     private final KbSearchClient kbSearchClient;
     private final ChatClient chatClient;
     private final ObjectMapper objectMapper;
@@ -90,6 +95,8 @@ public class RagChatService {
         try {
             session = sessionService.requireOwned(sessionId);
             String question = request.getQuestion().trim();
+            // W8 配额拦截：本月 Token 余量不足直接拒绝（P1-15），预估按用户输入计
+            checkTokenQuota(TokenEstimator.estimate(question));
             List<ChatMessage> history = recentHistory(sessionId);
             userMsg = saveMessage(sessionId, ChatMessage.ROLE_USER, question,
                     null, null, null, null, null, null);
@@ -200,6 +207,52 @@ public class RagChatService {
         return emitter;
     }
 
+    /**
+     * Token 配额校验（W8 P1-15）：已用 + 预估 > 月度配额即拒绝。
+     * 预估仅按用户输入计（refs/历史部分比例小，由配额余量自然吸收）。
+     */
+    private void checkTokenQuota(long estimatedTokens) {
+        Long tenantId = UserContext.getTenantId();
+        if (tenantId == null) {
+            return; // 系统内部调用无用户上下文，不做配额限制
+        }
+        Long quota = tenantQuotaMapper.selectTokenQuota(tenantId);
+        if (quota == null) {
+            return; // 租户不存在/停用会话校验已拦截，此处不重复报错
+        }
+        long used = tenantQuotaMapper.selectUsedToken(tenantId);
+        if (used + estimatedTokens > quota) {
+            log.warn("[问答] Token 配额不足 tenantId={}, 已用={}, 配额={}", tenantId, used, quota);
+            throw new BusinessException(ErrorCode.TOKEN_QUOTA_EXCEEDED,
+                    "本月 Token 配额已用尽（已用 " + used + " / 配额 " + quota + "），请联系管理员调整配额");
+        }
+    }
+
+    /**
+     * 问答消耗原子累加到租户 used_token。
+     * 阈值兜底路径（no-relevance-fallback）未实际调用 LLM，不计入消耗；
+     * 累加失败仅记录日志（计量属旁路逻辑，不影响问答主流程）。
+     */
+    private void accumulateTokenUsage(ChatMessage aiMsg) {
+        if (NO_RELEVANCE_MODEL.equals(aiMsg.getModel())) {
+            return;
+        }
+        long delta = (aiMsg.getInputTokens() == null ? 0 : aiMsg.getInputTokens())
+                + (aiMsg.getOutputTokens() == null ? 0 : aiMsg.getOutputTokens());
+        if (delta <= 0) {
+            return;
+        }
+        Long tenantId = UserContext.getTenantId();
+        if (tenantId == null) {
+            return;
+        }
+        try {
+            tenantQuotaMapper.addUsedToken(tenantId, delta);
+        } catch (Exception e) {
+            log.warn("[问答] Token 计量累加失败 tenantId={}, delta={}: {}", tenantId, delta, e.getMessage());
+        }
+    }
+
     /** done 事件数据（HashMap 允许 firstTokenMs 为 null——流未产出任何 Token 时） */
     private Map<String, Object> doneData(ChatMessage aiMsg) {
         Map<String, Object> done = new HashMap<>();
@@ -224,6 +277,8 @@ public class RagChatService {
                     toJson(refs), model,
                     TokenEstimator.estimate(buildPrompt(refs, recentHistory(sessionId), "")),
                     TokenEstimator.estimate(answerText), (int) latency, firstToken);
+            // W8 Token 计量：问答消耗原子累加到租户（仅 LLM 路径；阈值兜底未调 LLM 不计）
+            accumulateTokenUsage(aiMsg);
             // 计数与标题走原子 SQL：并发提问下读-改-写会丢失更新（计数少计、标题互相覆盖）
             sessionService.increaseMessageCount(sessionId, 2);
             if (session.getTitle() == null || session.getTitle().isBlank()) {

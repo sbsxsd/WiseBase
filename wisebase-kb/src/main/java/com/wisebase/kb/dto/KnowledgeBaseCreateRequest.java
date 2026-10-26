@@ -34,7 +34,11 @@ public class KnowledgeBaseCreateRequest {
     @Max(value = 500, message = "重叠长度不能超过 500")
     private Integer sliceOverlap = 64;
 
-    /** 可见性 */
-    @Pattern(regexp = "PRIVATE|TENANT|PUBLIC", message = "可见性只能是 PRIVATE/TENANT/PUBLIC")
+    /**
+     * 可见性：PRIVATE（仅创建者）/ TENANT（租户内可读，仅创建者或 ADMIN 可改删）。
+     * PUBLIC（跨租户公开）当前版本不支持——检索链路按 tenant_id 硬隔离，
+     * 放开会破坏多租户三层隔离，见设计文档技术债清单。
+     */
+    @Pattern(regexp = "PRIVATE|TENANT", message = "可见性只能是 PRIVATE 或 TENANT")
     private String visibility = "PRIVATE";
 }

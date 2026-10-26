@@ -9,11 +9,15 @@ import io.milvus.v2.common.DataType;
 import io.milvus.v2.common.IndexParam;
 import io.milvus.v2.service.collection.request.AddFieldReq;
 import io.milvus.v2.service.collection.request.CreateCollectionReq;
+import io.milvus.v2.service.collection.request.DescribeCollectionReq;
+import io.milvus.v2.service.collection.request.DropCollectionReq;
 import io.milvus.v2.service.collection.request.HasCollectionReq;
 import io.milvus.v2.service.vector.request.DeleteReq;
 import io.milvus.v2.service.vector.request.InsertReq;
+import io.milvus.v2.service.vector.request.QueryReq;
 import io.milvus.v2.service.vector.request.SearchReq;
 import io.milvus.v2.service.vector.request.data.FloatVec;
+import io.milvus.v2.service.vector.response.QueryResp;
 import io.milvus.v2.service.vector.response.SearchResp;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Repository;
@@ -27,18 +31,20 @@ import java.util.stream.Collectors;
 /**
  * Milvus 向量库访问层（原生 SDK V2 API，不用 Spring AI VectorStore 封装）。
  *
- * <p>集合 schema（与设计文档 4.2 一致）：
+ * <p>集合 schema（与设计文档 4.2 一致，W8 增补 doc_id/version 支撑按文档清理与对账）：
  * <pre>
  * vector_id  VARCHAR(64) 主键   = kb_chunk.vector_id（切片时生成的雪花 ID）
  * chunk_id   INT64             回表定位 kb_chunk.id
+ * doc_id     INT64             所属文档（按文档精确删除/对账，无需回 MySQL 反查）
+ * version    INT64             索引版本（重建索引时按 version 过滤，避免检索空窗）
  * kb_id      INT64 partition_key  按知识库自动分区（检索隔离 + 分区裁剪）
  * tenant_id  INT64             租户行级过滤
  * embedding  FLOAT_VECTOR(1024) BGE-M3 稠密向量（已 L2 归一化）
  * 索引：HNSW(M=16, efConstruction=200) metric=IP（向量已归一化，IP 等价余弦）
  * </pre>
  *
- * <p>注意集合中没有 doc_id/version 字段：按文档清理走「先查 MySQL 拿 vector_id 列表再删除」，
- * 版本切换语义（防检索空窗）属第 5 周 MQ 管道范畴，W3 同步管道先清后写即可。
+ * <p>schema 迁移说明：Milvus 2.4 不支持对已存在集合增删字段，检测到存量集合缺少
+ * doc_id 字段时自动 drop 重建（开发环境数据可重新上传；生产环境应走离线重建流程）。
  */
 @Slf4j
 @Repository
@@ -58,14 +64,15 @@ public class MilvusRepository {
     }
 
     /** 向量行（写入用） */
-    public record VectorRow(String vectorId, Long chunkId, Long kbId, Long tenantId, float[] embedding) {
+    public record VectorRow(String vectorId, Long chunkId, Long docId, Long version,
+                            Long kbId, Long tenantId, float[] embedding) {
     }
 
     /** 向量命中（检索用）：score 为 IP 相似度，越大越相似 */
     public record VectorHit(String vectorId, Long chunkId, float score) {
     }
 
-    /** 集合就绪检查：不存在则创建（幂等） */
+    /** 集合就绪检查：不存在则创建（幂等）；存在但缺 doc_id 字段（W8 前的旧 schema）则 drop 重建 */
     public synchronized void ensureCollection() {
         if (collectionReady) {
             return;
@@ -73,16 +80,44 @@ public class MilvusRepository {
         Boolean exists = client.hasCollection(HasCollectionReq.builder()
                 .collectionName(properties.getCollection()).build());
         if (Boolean.TRUE.equals(exists)) {
-            collectionReady = true;
-            log.info("[WiseBase] Milvus 集合已就绪: {}", properties.getCollection());
-            return;
+            if (!schemaUpToDate()) {
+                log.warn("[WiseBase] Milvus 集合 {} 为旧 schema（缺 doc_id 字段），自动 drop 重建，"
+                        + "存量向量将丢失，请重新上传文档或等待对账任务按缓存补齐", properties.getCollection());
+                client.dropCollection(DropCollectionReq.builder()
+                        .collectionName(properties.getCollection()).build());
+            } else {
+                collectionReady = true;
+                log.info("[WiseBase] Milvus 集合已就绪: {}", properties.getCollection());
+                return;
+            }
         }
+        createCollection();
+    }
 
+    /** 存量集合 schema 是否已含 doc_id 字段（W8 增补） */
+    private boolean schemaUpToDate() {
+        try {
+            CreateCollectionReq.CollectionSchema schema = client.describeCollection(DescribeCollectionReq.builder()
+                    .collectionName(properties.getCollection()).build()).getCollectionSchema();
+            return schema.getFieldSchemaList().stream()
+                    .anyMatch(f -> "doc_id".equals(f.getName()));
+        } catch (Exception e) {
+            // describe 失败按旧 schema 处理会误删集合，保守起见视为已就绪并告警
+            log.warn("[WiseBase] Milvus schema 检查失败，跳过重建: {}", e.getMessage());
+            return true;
+        }
+    }
+
+    private void createCollection() {
         CreateCollectionReq.CollectionSchema schema = client.createSchema();
         schema.addField(AddFieldReq.builder()
                 .fieldName("vector_id").dataType(DataType.VarChar).maxLength(64).isPrimaryKey(true).build());
         schema.addField(AddFieldReq.builder()
                 .fieldName("chunk_id").dataType(DataType.Int64).build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName("doc_id").dataType(DataType.Int64).build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName("version").dataType(DataType.Int64).build());
         schema.addField(AddFieldReq.builder()
                 .fieldName("kb_id").dataType(DataType.Int64).isPartitionKey(true).build());
         schema.addField(AddFieldReq.builder()
@@ -122,6 +157,8 @@ public class MilvusRepository {
             JsonObject obj = new JsonObject();
             obj.addProperty("vector_id", row.vectorId());
             obj.addProperty("chunk_id", row.chunkId());
+            obj.addProperty("doc_id", row.docId());
+            obj.addProperty("version", row.version());
             obj.addProperty("kb_id", row.kbId());
             obj.addProperty("tenant_id", row.tenantId());
             JsonArray vec = new JsonArray(row.embedding().length);
@@ -165,7 +202,7 @@ public class MilvusRepository {
         return hits;
     }
 
-    /** 按向量主键批量删除（文档重跑/删除前的三端清理用） */
+    /** 按向量主键批量删除（存量兼容路径：新 schema 优先用 deleteByDocId 直删） */
     public void deleteByVectorIds(List<String> vectorIds) {
         if (vectorIds == null || vectorIds.isEmpty()) {
             return;
@@ -175,5 +212,44 @@ public class MilvusRepository {
                 .collectionName(properties.getCollection())
                 .filter("vector_id in [" + in + "]")
                 .build());
+    }
+
+    /**
+     * 按文档删除（W8）：kb_id 命中分区 + doc_id 行级过滤，无需回 MySQL 反查 vector_id。
+     * kb_id 写在 expr 里可触发 partition key 裁剪，避免全集合扫描。
+     */
+    public void deleteByDocId(Long kbId, Long docId) {
+        client.delete(DeleteReq.builder()
+                .collectionName(properties.getCollection())
+                .filter("kb_id == " + kbId + " and doc_id == " + docId)
+                .build());
+    }
+
+    /** 对账查询结果：vector_id + doc_id */
+    public record VectorMeta(String vectorId, Long docId) {
+    }
+
+    /**
+     * 拉取某知识库下全量向量的 vector_id/doc_id（三端对账用）。
+     * limit 取 Milvus query 单次上限 16384，演示级数据量足够。
+     */
+    public List<VectorMeta> listByKb(Long kbId) {
+        ensureCollection();
+        QueryResp resp = client.query(QueryReq.builder()
+                .collectionName(properties.getCollection())
+                .filter("kb_id == " + kbId)
+                .outputFields(List.of("vector_id", "doc_id"))
+                .limit(16384)
+                .build());
+        List<VectorMeta> metas = new ArrayList<>();
+        for (QueryResp.QueryResult r : resp.getQueryResults()) {
+            Object vid = r.getEntity().get("vector_id");
+            Object did = r.getEntity().get("doc_id");
+            if (vid != null) {
+                metas.add(new VectorMeta(String.valueOf(vid),
+                        did == null ? null : ((Number) did).longValue()));
+            }
+        }
+        return metas;
     }
 }

@@ -10,7 +10,12 @@ export interface KnowledgeBase {
   sliceStrategy: 'RECURSIVE' | 'FIXED' | 'SEMANTIC'
   sliceSize: number
   sliceOverlap: number
-  visibility: 'PRIVATE' | 'TENANT' | 'PUBLIC'
+  /** PRIVATE 仅创建者可见 / TENANT 租户内可读 */
+  visibility: 'PRIVATE' | 'TENANT'
+  /** 创建者用户ID */
+  ownerId: number
+  /** 当前用户是否可改删（创建者或 ADMIN）；租户共享库对其他人只读 */
+  manageable: boolean
   docCount: number
   createTime: string
   updateTime: string
@@ -22,7 +27,7 @@ export interface KbCreateRequest {
   sliceStrategy?: string
   sliceSize?: number
   sliceOverlap?: number
-  visibility?: string
+  visibility?: 'PRIVATE' | 'TENANT'
 }
 
 export function createKb(data: KbCreateRequest) {

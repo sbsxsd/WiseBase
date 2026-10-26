@@ -20,6 +20,8 @@ const router = useRouter()
 const store = useKbStore()
 
 const kbId = computed(() => Number(route.params.kbId))
+/** 是否可改删（创建者或 ADMIN）：租户共享库对其他人只读，隐藏上传/重试/删除入口 */
+const manageable = computed(() => store.currentKb?.manageable === true)
 const docsQuery = reactive({ keyword: '' })
 
 const chunkVisible = ref(false)
@@ -105,13 +107,24 @@ onUnmounted(() => {
           <el-tag size="small" type="info" class="ml8">
             切片：{{ store.currentKb?.sliceStrategy }} / {{ store.currentKb?.sliceSize }} 字 / 重叠 {{ store.currentKb?.sliceOverlap }}
           </el-tag>
+          <el-tag v-if="store.currentKb?.visibility === 'TENANT'" size="small" type="warning" class="ml8">
+            {{ manageable ? '租户共享' : '他人共享·只读' }}
+          </el-tag>
         </span>
       </div>
     </div>
 
-    <el-card class="upload-card" shadow="never">
+    <el-card v-if="manageable" class="upload-card" shadow="never">
       <DocUploader :kb-id="kbId" @uploaded="onUploaded" />
     </el-card>
+    <el-alert
+      v-else
+      class="upload-card"
+      type="info"
+      :closable="false"
+      show-icon
+      title="该知识库由租户内其他成员共享，你可以查看文档与检索问答，但不能上传、重试或删除"
+    />
 
     <el-card shadow="never">
       <div class="table-toolbar">

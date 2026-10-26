@@ -150,4 +150,30 @@ public class EsRepository {
             throw new BusinessException(ErrorCode.VECTOR_STORE_ERROR, "ES 删除失败：" + e.getMessage());
         }
     }
+
+    /**
+     * 拉取某知识库下全量切片的 _id（= chunk_id，三端对账用）。
+     * size 取 index.max_result_window 默认上限 10000，演示级数据量足够。
+     */
+    public List<Long> listChunkIdsByKb(Long kbId) {
+        try {
+            SearchResponse<EsChunkDoc> resp = client.search(s -> s
+                            .index(properties.getIndexName())
+                            .size(10000)
+                            .query(q -> q.term(t -> t.field("kb_id").value(String.valueOf(kbId)))),
+                    EsChunkDoc.class);
+            return resp.hits().hits().stream()
+                    .map(hit -> {
+                        try {
+                            return Long.parseLong(hit.id());
+                        } catch (NumberFormatException e) {
+                            return null;
+                        }
+                    })
+                    .filter(java.util.Objects::nonNull)
+                    .toList();
+        } catch (Exception e) {
+            throw new BusinessException(ErrorCode.VECTOR_STORE_ERROR, "ES 对账查询失败：" + e.getMessage());
+        }
+    }
 }

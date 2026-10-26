@@ -34,6 +34,15 @@ public class WebAuthAutoConfiguration implements WebMvcConfigurer {
     @Bean
     @ConditionalOnMissingBean
     public JwtUtil jwtUtil() {
+        // P1-13 启动校验：默认密钥在严格模式下直接拒绝启动，非严格模式告警放行（开发环境）
+        if (authProperties.isDefaultSecret()) {
+            String msg = "JWT secret 使用了已知默认值，存在伪造 Token 风险。"
+                    + "请通过环境变量 WISEBASE_AUTH_SECRET 配置 32 字节以上的随机密钥";
+            if (authProperties.isStrictSecret()) {
+                throw new IllegalStateException("[WiseBase] " + msg + "（wisebase.auth.strict-secret=true）");
+            }
+            log.warn("[WiseBase] {}", msg);
+        }
         long expireMillis = TimeUnit.MINUTES.toMillis(authProperties.getExpireMinutes());
         return new JwtUtil(authProperties.getSecret(), expireMillis);
     }

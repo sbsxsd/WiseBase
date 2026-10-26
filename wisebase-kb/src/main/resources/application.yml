@@ -71,6 +71,8 @@ wisebase:
   auth:
     enabled: true
     secret: ${WISEBASE_AUTH_SECRET:wisebase-dev-jwt-secret-key-please-change-32bytes}
+    # 严格模式：secret 为已知默认值时拒绝启动；生产置 true（P1-13 启动校验）
+    strict-secret: ${WISEBASE_AUTH_STRICT:false}
     expire-minutes: 720
     exclude-paths:
       - /api/kb/ping
@@ -105,6 +107,11 @@ wisebase:
   # Elasticsearch（W3，连接复用 spring.elasticsearch.uris，这里只管索引名）
   es:
     index-name: kb_chunk_bm25
+  # 三端一致性对账（W8）：Milvus/ES/MinIO 每日巡检，多则删、缺则补（Milvus 补齐走内容 hash 缓存）
+  reconcile:
+    # 定时巡检开关（手动接口 POST /api/kb/reconcile/run 不受此开关限制，仅 ADMIN 可调）
+    enabled: true
+    cron: "0 0 3 * * ?"
   # 文档处理 MQ 管道（W5）
   mq:
     # 重试间隔 = 重试队列 TTL（毫秒），到期后经 DLX 回到业务队列重新消费

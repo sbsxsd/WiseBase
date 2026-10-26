@@ -19,7 +19,11 @@ const query = reactive({ pageNum: 1, pageSize: 12, keyword: '' })
 
 const createVisible = ref(false)
 const creating = ref(false)
-const createForm = reactive({ name: '', description: '' })
+const createForm = reactive<{ name: string; description: string; visibility: 'PRIVATE' | 'TENANT' }>({
+  name: '',
+  description: '',
+  visibility: 'PRIVATE'
+})
 
 async function fetchList() {
   loading.value = true
@@ -44,11 +48,16 @@ async function onCreate() {
   }
   creating.value = true
   try {
-    await createKb({ name: createForm.name.trim(), description: createForm.description.trim() || undefined })
+    await createKb({
+      name: createForm.name.trim(),
+      description: createForm.description.trim() || undefined,
+      visibility: createForm.visibility
+    })
     ElMessage.success('创建成功')
     createVisible.value = false
     createForm.name = ''
     createForm.description = ''
+    createForm.visibility = 'PRIVATE'
     fetchList()
   } finally {
     creating.value = false
@@ -57,7 +66,7 @@ async function onCreate() {
 
 async function onDelete(kb: KnowledgeBase) {
   const ok = await ElMessageBox.confirm(
-    `确定删除知识库「${kb.name}」？其下文档记录将一并删除。`,
+    `确定删除知识库「${kb.name}」？其下文档、切片与向量/全文索引将一并清理。`,
     '删除确认',
     { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
   ).catch(() => false)
@@ -96,7 +105,10 @@ onActivated(fetchList)
             <div class="kb-meta">
               <el-tag size="small" type="info">{{ kb.docCount }} 篇文档</el-tag>
               <el-tag size="small">{{ kb.sliceStrategy }}</el-tag>
-              <span class="del-wrap" @click.stop>
+              <el-tag v-if="kb.visibility === 'TENANT'" size="small" type="warning">
+                {{ kb.manageable ? '租户共享' : '他人共享·只读' }}
+              </el-tag>
+              <span v-if="kb.manageable" class="del-wrap" @click.stop>
                 <el-button link type="danger" size="small" class="del-btn" @click="onDelete(kb)">删除</el-button>
               </span>
             </div>
@@ -122,6 +134,12 @@ onActivated(fetchList)
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="createForm.description" type="textarea" :rows="3" maxlength="512" placeholder="一句话描述用途（可选）" />
+        </el-form-item>
+        <el-form-item label="可见性">
+          <el-radio-group v-model="createForm.visibility">
+            <el-radio value="PRIVATE">仅自己可见</el-radio>
+            <el-radio value="TENANT">租户内共享（他人只读）</el-radio>
+          </el-radio-group>
         </el-form-item>
       </el-form>
       <template #footer>

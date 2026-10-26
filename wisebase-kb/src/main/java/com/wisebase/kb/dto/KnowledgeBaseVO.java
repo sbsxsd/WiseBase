@@ -19,11 +19,15 @@ public class KnowledgeBaseVO {
     private Integer sliceSize;
     private Integer sliceOverlap;
     private String visibility;
+    /** 创建者用户ID，前端据此区分"我的/租户共享" */
+    private Long ownerId;
+    /** 当前用户是否可改删（创建者或 ADMIN）；只读的租户共享库为 false */
+    private Boolean manageable;
     private Integer docCount;
     private LocalDateTime createTime;
     private LocalDateTime updateTime;
 
-    public static KnowledgeBaseVO from(KnowledgeBase entity) {
+    public static KnowledgeBaseVO from(KnowledgeBase entity, boolean manageable) {
         KnowledgeBaseVO vo = new KnowledgeBaseVO();
         vo.setId(entity.getId());
         vo.setName(entity.getName());
@@ -33,6 +37,8 @@ public class KnowledgeBaseVO {
         vo.setSliceSize(entity.getSliceSize());
         vo.setSliceOverlap(entity.getSliceOverlap());
         vo.setVisibility(entity.getVisibility());
+        vo.setOwnerId(entity.getOwnerId());
+        vo.setManageable(manageable);
         vo.setDocCount(entity.getDocCount());
         vo.setCreateTime(entity.getCreateTime());
         vo.setUpdateTime(entity.getUpdateTime());

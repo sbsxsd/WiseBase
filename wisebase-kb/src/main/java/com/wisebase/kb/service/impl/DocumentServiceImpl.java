@@ -17,6 +17,7 @@ import com.wisebase.kb.enums.DocStatus;
 import com.wisebase.kb.enums.DocType;
 import com.wisebase.kb.mapper.KbChunkMapper;
 import com.wisebase.kb.mapper.KbDocumentMapper;
+import com.wisebase.kb.mapper.TenantQuotaMapper;
 import com.wisebase.kb.mq.DocMessageSender;
 import com.wisebase.kb.service.DocumentProcessService;
 import com.wisebase.kb.service.DocumentService;
@@ -49,13 +50,15 @@ public class DocumentServiceImpl implements DocumentService {
     private final KbDocumentMapper documentMapper;
     private final KbChunkMapper chunkMapper;
     private final KnowledgeBaseService knowledgeBaseService;
+    private final TenantQuotaMapper tenantQuotaMapper;
     private final MinioStorageService storageService;
     private final VectorCleaner vectorCleaner;
     private final DocMessageSender docMessageSender;
 
     @Override
     public DocumentVO upload(Long kbId, MultipartFile file) {
-        knowledgeBaseService.requireOwned(kbId);
+        // 文档写入属管理操作：租户共享(TENANT)库对其余人只读
+        knowledgeBaseService.requireManageable(kbId);
 
         if (file == null || file.isEmpty()) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "上传文件不能为空");
@@ -69,6 +72,8 @@ public class DocumentServiceImpl implements DocumentService {
         }
 
         Long tenantId = currentTenantId();
+        // W8 配额拦截：租户存储余量不足直接拒绝（P1-15）
+        checkStorageQuota(tenantId, file.getSize());
         String objectKey = buildObjectKey(tenantId, kbId, originalFilename);
 
         // 1. 先落对象存储，成功后再写库，避免出现"有记录没文件"的脏数据
@@ -110,7 +115,8 @@ public class DocumentServiceImpl implements DocumentService {
 
     @Override
     public PageResult<DocumentVO> page(Long kbId, DocumentQuery query) {
-        knowledgeBaseService.requireOwned(kbId);
+        // 文档列表属读操作：TENANT 共享库对所有租户成员可读
+        knowledgeBaseService.requireReadable(kbId);
 
         Page<KbDocument> page = Page.of(query.getPageNum(), query.getPageSize());
         IPage<KbDocument> result = documentMapper.selectPage(page,
@@ -129,7 +135,8 @@ public class DocumentServiceImpl implements DocumentService {
 
     @Override
     public List<ChunkVO> chunks(Long docId) {
-        requireOwned(docId);
+        KbDocument document = requireOwned(docId);
+        knowledgeBaseService.requireReadable(document.getKbId());
         return chunkMapper.selectList(Wrappers.<KbChunk>lambdaQuery()
                         .eq(KbChunk::getDocId, docId)
                         .orderByAsc(KbChunk::getSeq))
@@ -141,6 +148,7 @@ public class DocumentServiceImpl implements DocumentService {
     @Override
     public void retry(Long docId) {
         KbDocument document = requireOwned(docId);
+        knowledgeBaseService.requireManageable(document.getKbId());
         if (document.getStatus() != DocStatus.FAILED) {
             throw new BusinessException(ErrorCode.DOC_STATUS_ILLEGAL,
                     "仅处理失败的文档可以重试，当前状态：" + document.getStatus().getValue());
@@ -161,6 +169,7 @@ public class DocumentServiceImpl implements DocumentService {
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long docId) {
         KbDocument document = requireOwned(docId);
+        knowledgeBaseService.requireManageable(document.getKbId());
 
         // 顺序：先清向量索引（Milvus/ES，映射关系依赖 kb_chunk）→ 删切片（物理）→ 删对象 → 最后软删记录，任一步失败都可重试
         vectorCleaner.cleanByDoc(docId);
@@ -209,5 +218,21 @@ public class DocumentServiceImpl implements DocumentService {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         return tenantId;
+    }
+
+    /** 存储配额校验：已用 + 本次上传 > 配额即拒绝（配额字段由注册时初始化，默认 1GB） */
+    private void checkStorageQuota(Long tenantId, long fileSize) {
+        Long quota = tenantQuotaMapper.selectStorageQuota(tenantId);
+        if (quota == null) {
+            throw new BusinessException(ErrorCode.TENANT_NOT_FOUND);
+        }
+        long used = tenantQuotaMapper.sumUsedStorage(tenantId);
+        if (used + fileSize > quota) {
+            log.warn("[文档] 存储配额不足 tenantId={}, 已用={}B, 配额={}B, 本次={}B",
+                    tenantId, used, quota, fileSize);
+            throw new BusinessException(ErrorCode.STORAGE_QUOTA_EXCEEDED,
+                    "租户存储空间不足（已用 " + (used / 1024 / 1024) + "MB / 配额 "
+                            + (quota / 1024 / 1024) + "MB），请删除部分文档后再上传");
+        }
     }
 }

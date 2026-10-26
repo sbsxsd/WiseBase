@@ -24,6 +24,9 @@ public class KnowledgeBase {
     /** 所属租户，所有查询必须带上以做数据隔离 */
     private Long tenantId;
 
+    /** 创建者用户ID（0=历史数据，仅 ADMIN 可管理），用于 owner 维度的可见性与可管理性判定 */
+    private Long ownerId;
+
     private String name;
 
     private String description;

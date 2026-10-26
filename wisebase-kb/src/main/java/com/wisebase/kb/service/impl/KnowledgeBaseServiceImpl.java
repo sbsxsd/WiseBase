@@ -33,7 +33,12 @@ import java.util.List;
 /**
  * 知识库服务实现。
  *
- * <p>多租户隔离原则：所有查询强制带 tenant_id，且校验逻辑集中在 {@link #requireOwned}。
+ * <p>隔离原则分两层：
+ * <ul>
+ *   <li>租户层：所有查询强制带 tenant_id，跨租户一律按"不存在"处理（不泄露存在性）</li>
+ *   <li>owner 层：PRIVATE 仅创建者可见可管理；TENANT 租户内可读，但只有创建者/ADMIN 可改删</li>
+ * </ul>
+ * 校验入口集中在 {@link #requireReadable}（读）与 {@link #requireManageable}（写）。
  */
 @Slf4j
 @Service
@@ -41,6 +46,12 @@ import java.util.List;
 public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
 
     private static final String DEFAULT_EMBEDDING_MODEL = "BAAI/bge-m3";
+
+    /** 可见性：租户内可读（默认 PRIVATE 仅创建者） */
+    private static final String VISIBILITY_TENANT = "TENANT";
+
+    /** 管理员角色：可管理租户内全部知识库 */
+    private static final String ROLE_ADMIN = "ADMIN";
 
     private final KnowledgeBaseMapper knowledgeBaseMapper;
 
@@ -60,6 +71,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
 
         KnowledgeBase entity = new KnowledgeBase();
         entity.setTenantId(tenantId);
+        entity.setOwnerId(currentUserId());
         entity.setName(request.getName());
         entity.setDescription(request.getDescription());
         entity.setEmbeddingModel(DEFAULT_EMBEDDING_MODEL);
@@ -71,14 +83,15 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         entity.setDocCount(0);
         knowledgeBaseMapper.insert(entity);
 
-        log.info("[知识库] 创建成功 id={}, tenantId={}, name={}", entity.getId(), tenantId, entity.getName());
-        return KnowledgeBaseVO.from(entity);
+        log.info("[知识库] 创建成功 id={}, tenantId={}, ownerId={}, name={}",
+                entity.getId(), tenantId, entity.getOwnerId(), entity.getName());
+        return KnowledgeBaseVO.from(entity, true);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public KnowledgeBaseVO update(Long id, KnowledgeBaseUpdateRequest request) {
-        KnowledgeBase exist = requireOwned(id);
+        KnowledgeBase exist = requireManageable(id);
         assertNameAvailable(exist.getTenantId(), request.getName(), id);
 
         KnowledgeBase update = new KnowledgeBase();
@@ -92,13 +105,13 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         knowledgeBaseMapper.updateById(update);
 
         log.info("[知识库] 更新成功 id={}, name={}", id, request.getName());
-        return KnowledgeBaseVO.from(knowledgeBaseMapper.selectById(id));
+        return KnowledgeBaseVO.from(knowledgeBaseMapper.selectById(id), true);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
-        requireOwned(id);
+        requireManageable(id);
         // 级联清理其下文档的三端数据，顺序与单文档删除一致：
         // 向量索引（Milvus/ES 的映射依赖 kb_chunk，必须在删切片前清）→ 删切片 → 删对象（原文 + 解析派生对象）→ 软删记录。
         // 任一步失败即抛异常回滚，避免留下无法定位的孤儿向量/ES 文档/对象。
@@ -117,18 +130,25 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
 
     @Override
     public KnowledgeBaseVO detail(Long id) {
-        return KnowledgeBaseVO.from(requireOwned(id));
+        KnowledgeBase entity = requireReadable(id);
+        return KnowledgeBaseVO.from(entity, manageable(entity));
     }
 
     @Override
     public PageResult<KnowledgeBaseVO> page(KnowledgeBaseQuery query) {
         Long tenantId = currentTenantId();
+        Long userId = currentUserId();
         String keyword = query.getKeyword();
 
         Page<KnowledgeBase> page = Page.of(query.getPageNum(), query.getPageSize());
         IPage<KnowledgeBase> result = knowledgeBaseMapper.selectPage(page,
                 Wrappers.<KnowledgeBase>lambdaQuery()
                         .eq(KnowledgeBase::getTenantId, tenantId)
+                        // owner 维度过滤：我创建的 + 租户内共享(TENANT)的
+                        .and(wrapper -> wrapper
+                                .eq(KnowledgeBase::getOwnerId, userId)
+                                .or()
+                                .eq(KnowledgeBase::getVisibility, VISIBILITY_TENANT))
                         .eq(StringUtils.hasText(query.getVisibility()),
                                 KnowledgeBase::getVisibility, query.getVisibility())
                         .and(StringUtils.hasText(keyword), wrapper -> wrapper
@@ -138,22 +158,51 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                         .orderByDesc(KnowledgeBase::getUpdateTime));
 
         List<KnowledgeBaseVO> records = result.getRecords().stream()
-                .map(KnowledgeBaseVO::from)
+                .map(entity -> KnowledgeBaseVO.from(entity, manageable(entity)))
                 .toList();
         return PageResult.of(records, result.getTotal(), result.getCurrent(), result.getSize());
     }
 
     @Override
-    public KnowledgeBase requireOwned(Long kbId) {
+    public KnowledgeBase requireReadable(Long kbId) {
+        KnowledgeBase entity = loadInTenant(kbId);
+        if (!manageable(entity) && !VISIBILITY_TENANT.equals(entity.getVisibility())) {
+            // PRIVATE 且非创建者：按"不存在"返回，避免泄露他人数据的存在性
+            throw new BusinessException(ErrorCode.KB_NOT_FOUND);
+        }
+        return entity;
+    }
+
+    @Override
+    public KnowledgeBase requireManageable(Long kbId) {
+        KnowledgeBase entity = loadInTenant(kbId);
+        if (!manageable(entity)) {
+            // 租户共享(TENANT)库对非创建者只读：改写删一律按"不存在"返回
+            throw new BusinessException(ErrorCode.KB_NOT_FOUND);
+        }
+        return entity;
+    }
+
+    /** 取知识库并校验租户归属；不存在或跨租户一律 KB_NOT_FOUND */
+    private KnowledgeBase loadInTenant(Long kbId) {
         if (kbId == null) {
             throw new BusinessException(ErrorCode.KB_NOT_FOUND);
         }
         KnowledgeBase entity = knowledgeBaseMapper.selectById(kbId);
         if (entity == null || !entity.getTenantId().equals(currentTenantId())) {
-            // 不区分"不存在"与"无权访问"，避免泄露其他租户的数据存在性
             throw new BusinessException(ErrorCode.KB_NOT_FOUND);
         }
         return entity;
+    }
+
+    /** 是否可改删：创建者本人或 ADMIN */
+    private boolean manageable(KnowledgeBase entity) {
+        Long userId = UserContext.getUserId();
+        if (userId != null && userId.equals(entity.getOwnerId())) {
+            return true;
+        }
+        UserContext.LoginUser user = UserContext.get();
+        return user != null && ROLE_ADMIN.equalsIgnoreCase(user.role());
     }
 
     @Override
@@ -178,5 +227,13 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         return tenantId;
+    }
+
+    private Long currentUserId() {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        return userId;
     }
 }
