@@ -62,4 +62,25 @@ public interface KbDocumentMapper extends BaseMapper<KbDocument> {
     @Update("UPDATE kb_document SET status = 'UPLOADED', fail_reason = NULL, update_time = NOW() "
             + "WHERE id = #{docId} AND deleted = 0")
     int resetForRetry(@Param("docId") Long docId);
+
+    /**
+     * 看门狗（#27）：查询长时间停留在非终态（UPLOADED/PARSING/SLICING/EMBEDDING/INDEXING）的文档。
+     *
+     * <p>用于兜底「消息丢失/消费者崩溃未重投」导致的永久卡死——这类文档不会被对账任务
+     * （只比对索引）发现，前端会无限轮询。判据用 update_time，因每次状态流转都会刷新它，
+     * 正常处理中的文档不会被误判。
+     */
+    @org.apache.ibatis.annotations.Select(
+            "SELECT * FROM kb_document WHERE deleted = 0 "
+            + "AND status NOT IN ('COMPLETED', 'FAILED') "
+            + "AND update_time < #{before} "
+            + "ORDER BY update_time ASC LIMIT #{limit}")
+    List<KbDocument> selectStaleUnfinished(@Param("before") java.time.LocalDateTime before,
+                                           @Param("limit") int limit);
+
+    /** 看门狗重新投递前的状态归位：回到 UPLOADED 并累加 retry_count（作为看门狗触发次数上限） */
+    @Update("UPDATE kb_document SET status = 'UPLOADED', fail_reason = NULL, "
+            + "retry_count = retry_count + 1, update_time = NOW() "
+            + "WHERE id = #{docId} AND deleted = 0 AND status NOT IN ('COMPLETED', 'FAILED')")
+    int resetForWatchdog(@Param("docId") Long docId);
 }

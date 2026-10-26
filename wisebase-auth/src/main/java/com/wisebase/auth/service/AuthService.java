@@ -108,7 +108,11 @@ public class AuthService {
     }
 
     /**
-     * 解析租户：名称为空则用默认租户；指定名称则查询或创建
+     * 解析租户：名称为空则用默认租户；指定名称时**仅允许创建新租户**。
+     *
+     * <p>安全约束（W8 收尾 #22）：不允许「凭已知租户名直接注册加入已有租户」——
+     * 否则任何人只要知道目标租户名即可加入，进而读取该租户全部 TENANT 可见知识库，
+     * 多租户隔离被绕过。加入已有租户须走管理员邀请/审批（后续迭代），此处一律拒绝。
      */
     private Long resolveTenantId(String tenantName) {
         if (tenantName == null || tenantName.isBlank()) {
@@ -118,7 +122,8 @@ public class AuthService {
         Tenant existing = tenantMapper.selectOne(
                 Wrappers.<Tenant>lambdaQuery().eq(Tenant::getName, tenantName).last("LIMIT 1"));
         if (existing != null) {
-            return existing.getId();
+            // 已存在的租户拒绝直接加入，避免越权进入他人租户
+            throw new BusinessException(ErrorCode.TENANT_JOIN_FORBIDDEN);
         }
         Tenant tenant = new Tenant();
         tenant.setName(tenantName);

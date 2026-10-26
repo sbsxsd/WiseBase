@@ -38,6 +38,7 @@ public enum ErrorCode {
     TENANT_QUOTA_EXCEEDED(1011, "租户配额已用尽"),
     STORAGE_QUOTA_EXCEEDED(1012, "存储配额不足"),
     TOKEN_QUOTA_EXCEEDED(1013, "本月 Token 配额已用尽"),
+    TENANT_JOIN_FORBIDDEN(1014, "该租户已存在，无法直接注册加入，请联系管理员邀请"),
 
     /* ========== 知识库/文档 C1xxx ========== */
     KB_NOT_FOUND(1101, "知识库不存在"),

@@ -211,6 +211,11 @@ public class DocumentProcessService {
         }
         List<float[]> vectors = cached;
 
+        // 幂等重入保护（#26）：索引阶段失败后 30s 自动重试会从 EMBEDDING/INDEXING 重入，
+        // 而 Milvus 为追加写（非 upsert），若不先清理会写入重复向量（同主键多条），
+        // 导致检索时同一 chunk 多次命中、污染 RRF 与精排。首次进入时无存量索引，此调用为空操作。
+        vectorCleaner.cleanByDoc(docId);
+
         documentMapper.updateStatus(docId, DocStatus.INDEXING.getValue());
         List<MilvusRepository.VectorRow> rows = new ArrayList<>(chunks.size());
         List<EsRepository.EsChunkDoc> esDocs = new ArrayList<>(chunks.size());

@@ -204,10 +204,14 @@ public class HybridSearchService {
             return new Recall<>(future.get(RECALL_TIMEOUT_MS, TimeUnit.MILLISECONDS), null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            future.cancel(true);
             return new Recall<>(null, e);
         } catch (ExecutionException e) {
             return new Recall<>(null, e.getCause() == null ? e : e.getCause());
         } catch (TimeoutException e) {
+            // #28 超时后必须 cancel，否则底层任务继续占用召回线程，
+            // 下游持续慢时任务堆积会占满线程池、级联阻塞后续所有检索请求
+            future.cancel(true);
             return new Recall<>(null, new TimeoutException("单路召回超时 " + RECALL_TIMEOUT_MS + "ms"));
         }
     }

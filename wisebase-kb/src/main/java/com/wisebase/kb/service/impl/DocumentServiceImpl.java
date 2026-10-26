@@ -27,7 +27,7 @@ import com.wisebase.kb.vector.VectorCleaner;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -54,6 +54,7 @@ public class DocumentServiceImpl implements DocumentService {
     private final MinioStorageService storageService;
     private final VectorCleaner vectorCleaner;
     private final DocMessageSender docMessageSender;
+    private final TransactionTemplate transactionTemplate;
 
     @Override
     public DocumentVO upload(Long kbId, MultipartFile file) {
@@ -166,21 +167,26 @@ public class DocumentServiceImpl implements DocumentService {
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public void delete(Long docId) {
         KbDocument document = requireOwned(docId);
         knowledgeBaseService.requireManageable(document.getKbId());
 
-        // 顺序：先清向量索引（Milvus/ES，映射关系依赖 kb_chunk）→ 删切片（物理）→ 删对象 → 最后软删记录，任一步失败都可重试
+        // #25 一致性：Milvus/ES/MinIO 是外部系统，DB 事务回滚无法撤销它们，
+        // 故不能把跨系统 IO 放进 @Transactional（否则 DB 失败回滚后索引已丢，产生不一致且长事务）。
+        // 改为「先清外部 → 再在独立短事务内删 DB」，外部残留由每日对账任务兜底。
+        // 顺序：先清向量索引（Milvus/ES 的映射依赖 kb_chunk）→ 删对象 → 短事务删切片 + 软删记录 + 计数。
         vectorCleaner.cleanByDoc(docId);
-        chunkMapper.delete(Wrappers.<KbChunk>lambdaQuery().eq(KbChunk::getDocId, docId));
         if (storageService.exists(document.getObjectKey())) {
             storageService.delete(document.getObjectKey());
         }
         // 解析阶段的纯文本派生对象（W5 三段式管道的段间载体），不存在时删除无副作用
         storageService.delete(DocumentProcessService.derivedKey(document.getObjectKey()));
-        documentMapper.deleteById(docId);
-        knowledgeBaseService.changeDocCount(document.getKbId(), -1);
+
+        transactionTemplate.executeWithoutResult(status -> {
+            chunkMapper.delete(Wrappers.<KbChunk>lambdaQuery().eq(KbChunk::getDocId, docId));
+            documentMapper.deleteById(docId);
+            knowledgeBaseService.changeDocCount(document.getKbId(), -1);
+        });
 
         log.info("[文档] 删除成功 docId={}, kbId={}", docId, document.getKbId());
     }

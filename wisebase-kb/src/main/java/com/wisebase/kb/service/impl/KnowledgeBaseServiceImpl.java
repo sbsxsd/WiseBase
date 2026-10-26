@@ -26,6 +26,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.util.List;
@@ -62,6 +63,8 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final VectorCleaner vectorCleaner;
 
     private final MinioStorageService storageService;
+
+    private final TransactionTemplate transactionTemplate;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -109,22 +112,24 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
         requireManageable(id);
-        // 级联清理其下文档的三端数据，顺序与单文档删除一致：
-        // 向量索引（Milvus/ES 的映射依赖 kb_chunk，必须在删切片前清）→ 删切片 → 删对象（原文 + 解析派生对象）→ 软删记录。
-        // 任一步失败即抛异常回滚，避免留下无法定位的孤儿向量/ES 文档/对象。
+        // #25 一致性：级联删除涉及 N 个文档 × 3 个外部系统（Milvus/ES/MinIO），
+        // 若包在 @Transactional 内会形成超长事务（持锁 + 连接），且外部删除不可回滚。
+        // 改为「逐个文档先清外部 → 最后在独立短事务内删 DB」，外部残留由每日对账任务兜底。
         List<KbDocument> documents = kbDocumentMapper.selectList(
                 Wrappers.<KbDocument>lambdaQuery().eq(KbDocument::getKbId, id));
         for (KbDocument document : documents) {
+            // 先清向量索引（Milvus/ES 的映射依赖 kb_chunk，必须在删切片前清）
             vectorCleaner.cleanByDoc(document.getId());
-            kbChunkMapper.delete(Wrappers.<KbChunk>lambdaQuery().eq(KbChunk::getDocId, document.getId()));
             storageService.delete(document.getObjectKey());
             storageService.delete(DocumentProcessService.derivedKey(document.getObjectKey()));
-            kbDocumentMapper.deleteById(document.getId());
         }
-        knowledgeBaseMapper.deleteById(id);
+        transactionTemplate.executeWithoutResult(status -> {
+            kbChunkMapper.delete(Wrappers.<KbChunk>lambdaQuery().eq(KbChunk::getKbId, id));
+            kbDocumentMapper.delete(Wrappers.<KbDocument>lambdaQuery().eq(KbDocument::getKbId, id));
+            knowledgeBaseMapper.deleteById(id);
+        });
         log.info("[知识库] 级联删除成功 id={}, 清理文档数={}", id, documents.size());
     }
 
