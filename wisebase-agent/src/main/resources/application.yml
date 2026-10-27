@@ -26,6 +26,13 @@ spring:
       chat:
         options:
           model: ${AI_CHAT_MODEL:deepseek-ai/DeepSeek-V3}
+    mcp:
+      server:
+        # MCP Server（SSE/WebMVC）：知识库能力对外暴露给 Claude 桌面端等 MCP 客户端
+        name: wisebase-kb-mcp
+        version: 1.0.0
+        instructions: WiseBase 知识库检索服务。先用 kb_list 获取知识库列表，再用 kb_search 执行混合检索
+        # SSE 端点保持默认：/sse（连接）+ /mcp/message（消息回传）
 
 mybatis-plus:
   configuration:
@@ -48,6 +55,10 @@ wisebase:
       api-key: ${TAVILY_API_KEY:}
       max-results: 3
       read-timeout-ms: 8000
+    # MCP 工具（kb_list / kb_search）访问 kb 服务的静态用户 token（Claude 桌面端联调）
+    mcp:
+      token: ${WISEBASE_MCP_TOKEN:}
+      search-top-k: 5
   auth:
     enabled: true
     secret: ${WISEBASE_AUTH_SECRET:wisebase-dev-jwt-secret-key-please-change-32bytes}
@@ -58,6 +69,9 @@ wisebase:
       - /api/agent/ping
       - /error
       - /actuator/**
+      # MCP SSE 端点免 JWT 拦截：鉴权在工具层由 WISEBASE_MCP_TOKEN 承担
+      - /sse
+      - /mcp/message
 
 logging:
   level:

@@ -17,6 +17,8 @@ public class AgentProperties {
 
     private final WebSearch webSearch = new WebSearch();
 
+    private final Mcp mcp = new Mcp();
+
     @Data
     public static class Kb {
 
@@ -49,5 +51,23 @@ public class AgentProperties {
         public boolean enabled() {
             return StringUtils.hasText(apiKey);
         }
+    }
+
+    @Data
+    public static class Mcp {
+
+        /**
+         * MCP 工具（kb_list / kb_search）访问 kb 服务使用的静态用户 token，
+         * 环境变量 WISEBASE_MCP_TOKEN 注入，禁止硬编码入库。
+         *
+         * <p>MCP 会话由 Claude 桌面端等外部客户端发起（经 mcp-remote 桥接），
+         * 没有可透传的用户请求线程，故按 MCP 生态惯例（如 filesystem server 用 PAT）
+         * 在客户端配置侧写入 token——天然满足用户隔离：只能查 token 主人的知识库。
+         * 为空时工具仍注册，调用时返回配置提示文本，避免 tool schema 漂移。
+         */
+        private String token = "";
+
+        /** kb_search 每次返回的切片条数：与 chat 服务 RAG 链路一致取 Top5 */
+        private int searchTopK = 5;
     }
 }

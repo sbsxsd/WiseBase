@@ -32,6 +32,11 @@
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-model-openai</artifactId>
         </dependency>
+        <!-- Spring AI MCP Server（SSE/WebMVC 传输）：将 kb 检索能力以 MCP Tool 暴露给 Claude 等 Agent 客户端 -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-mcp-server-webmvc</artifactId>
+        </dependency>
         <!-- 健康检查：暴露 /actuator/health，供启动脚本与后续容器探针使用 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
