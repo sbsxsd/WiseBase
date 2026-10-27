@@ -23,7 +23,7 @@ import java.util.List;
  * 重复外呼、重复计费。按「切片内容 SHA-256 + 模型」缓存向量，命中直接复用。
  *
  * <p>实现：Redis String，value 为 float[] 的 Base64 编码（1024 维约 5.5KB），
- * key 为 {@code wisebase:emb:{model}:{sha256}}，TTL 默认 30 天防 key 无限膨胀。
+ * key 为 {@code wisebase:emb:{model}:{cacheVersion}-d{dimensions}:{sha256}}，TTL 默认 30 天防 key 无限膨胀。
  * 内容不变则向量不变，跨文档同内容也可复用；删除文档不清理缓存（内容级缓存）。
  */
 @Slf4j
@@ -40,10 +40,28 @@ public class EmbeddingCacheService {
     /** 缓存 key 带模型名隔离：换模型后旧缓存不误用 */
     private final String model;
 
+    /**
+     * S3#36 缓存键版本：key 只含模型名时，同名模型换 provider/权重（语义变化）后
+     * TTL 内会持续返回过期向量。变更 embedding 供应商或模型更新使语义漂移时，
+     * 配置 wisebase.embedding.cache-version 升版即可整体切换键空间，旧 key 由 TTL 自然过期。
+     */
+    private final String cacheVersion;
+
+    /** 向量维度进 key：同模型不同维度配置（如 Matryoshka 截断）的向量不互相污染 */
+    private final int dimensions;
+
+    /** 最终 key 的版本段：{cacheVersion}-d{dimensions} */
+    private final String keyVersion;
+
     public EmbeddingCacheService(StringRedisTemplate redisTemplate,
-                                 @Value("${spring.ai.openai.embedding.options.model:BAAI/bge-m3}") String model) {
+                                 @Value("${spring.ai.openai.embedding.options.model:BAAI/bge-m3}") String model,
+                                 @Value("${wisebase.embedding.cache-version:v1}") String cacheVersion,
+                                 @Value("${wisebase.embedding.dimensions:1024}") int dimensions) {
         this.redisTemplate = redisTemplate;
         this.model = model;
+        this.cacheVersion = cacheVersion;
+        this.dimensions = dimensions;
+        this.keyVersion = cacheVersion + "-d" + dimensions;
     }
 
     /** 切片内容 SHA-256（64 位 hex 小写），作为缓存主键 */
@@ -98,7 +116,8 @@ public class EmbeddingCacheService {
     }
 
     private String key(String hash) {
-        return KEY_PREFIX + model + ":" + hash;
+        // S3#36：wisebase:emb:{model}:{cacheVersion}-d{dimensions}:{sha256}
+        return KEY_PREFIX + model + ":" + keyVersion + ":" + hash;
     }
 
     /** float[] → Base64（little-endian） */

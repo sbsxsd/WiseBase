@@ -27,9 +27,13 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * RAG 问答核心（SSE 流式）：检索 Top5 → 组装 Prompt（引用标号 + 防幻觉）→ LLM 流式生成
@@ -82,6 +86,21 @@ public class RagChatService {
     private final SearchProperties searchProperties;
 
     /**
+     * S3#31 落库专用线程池：流式完成回调运行在 Reactor/Netty 事件循环线程，
+     * insert + 多次 update 的 DB 写入若同步执行会阻塞同一事件循环上的其他流。
+     * 有界队列 + CallerRunsPolicy：积压时退化为调用线程执行，不丢落库任务。
+     */
+    private final ExecutorService persistExecutor = new ThreadPoolExecutor(
+            2, 4, 60L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(200),
+            r -> {
+                Thread t = new Thread(r, "chat-persist");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy());
+
+    /**
      * 流式问答。同步段（校验/落库/检索）在请求线程完成，失败直接抛给全局异常处理；
      * 流式段在 Reactor 线程回调，事件推送给客户端，结束/异常时异步落库。
      */
@@ -104,26 +123,30 @@ public class RagChatService {
             List<ChatMessage> history = recentHistory(sessionId);
             userMsg = saveMessage(sessionId, ChatMessage.ROLE_USER, question,
                     null, null, null, null, null, null);
+            // S3#32：USER 消息落库即计数 +1（ASSISTANT 在 persistAssistant 再 +1）。
+            // 原先成功路径一次性 +2，检索失败/流式异常路径 USER 已落库却无计数 → message_count 漂移
+            sessionService.increaseMessageCount(sessionId, 1);
             // W6 Query 改写：多轮对话先消解指代再检索，失败自动回退原问题
             searchQuery = queryRewriteService.rewrite(question, history);
             refs = kbSearchClient.search(session.getKbId(), searchQuery, SEARCH_TOP_K);
             prompt = buildPrompt(refs, history, question);
-        } catch (Exception e) {
-            // 同步段失败：发 error 事件（若连接尚可用），并结束
-            String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            sendEvent(emitter, "error", Map.of("message", msg));
-            emitter.complete();
-            log.warn("[流式问答] 前置阶段失败 sessionId={}, 原因={}", sessionId, msg);
-            return emitter;
+        } catch (RuntimeException e) {
+            // S3#29：同步段尚未发送任何 SSE 事件，直接上抛交给全局异常处理器返回标准错误体，
+            // 前端才能与 axios 拦截器统一处理（HTTP 401 跳登录、配额/参数错误弹提示），
+            // 而不是被吞成 HTTP 200 + error 事件导致前端无从分辨
+            log.warn("[流式问答] 前置阶段失败 sessionId={}, 原因={}", sessionId, e.getMessage());
+            throw e;
         }
 
-        // W6 阈值兜底：Top1 语义相关度低于阈值说明库里大概率没有相关内容，
-        // 直接回复兜底话术，避免 LLM 硬编「一本正经的胡说八道」
-        Double top1Rerank = refs.isEmpty() ? null : refs.get(0).getRerankScore();
-        if (searchProperties.isFallbackEnabled() && top1Rerank != null
-                && top1Rerank < searchProperties.getRelevanceThreshold()) {
-            log.info("[阈值兜底] sessionId={}, top1 相关度 {} < {}，跳过 LLM 直接回复未找到",
-                    sessionId, String.format("%.4f", top1Rerank),
+        // S3#33 阈值兜底：取 refs 中「最高的精排分」判阈——refs 按 RRF 融合序排列，
+        // 第 1 名未必是精排最高，取 RRF Top1 的分值会低估相关度；
+        // refs 为空说明双路召回均无结果，直接走兜底话术，不再浪费一次 LLM 调用
+        Double maxRerank = refs.stream().map(RefVO::getRerankScore)
+                .filter(Objects::nonNull).max(Double::compare).orElse(null);
+        if (searchProperties.isFallbackEnabled()
+                && (refs.isEmpty() || (maxRerank != null && maxRerank < searchProperties.getRelevanceThreshold()))) {
+            log.info("[阈值兜底] sessionId={}, refs={} 条, max 精排分 {} < {}，跳过 LLM 直接回复未找到",
+                    sessionId, refs.size(), maxRerank == null ? "N/A" : String.format("%.4f", maxRerank),
                     searchProperties.getRelevanceThreshold());
             return fallbackAnswer(emitter, session, sessionId, userMsg, refs, searchQuery, tenantId);
         }
@@ -133,7 +156,9 @@ public class RagChatService {
         sendEvent(emitter, "refs", refs);
 
         long startAt = System.currentTimeMillis();
-        StringBuilder full = new StringBuilder();
+        // S3#30：StringBuffer——delta 写在 Reactor 线程，onCompletion/onTimeout 在容器线程读，
+        // StringBuilder 非线程安全，客户端断开并发时可能内容错乱甚至越界
+        StringBuffer full = new StringBuffer();
         AtomicLong firstTokenAt = new AtomicLong(0);
         AtomicBoolean persisted = new AtomicBoolean(false);
         // LLM 自身报错（区别于客户端断开）：该路径刻意不落 ASSISTANT 消息，供 onCompletion 分辨
@@ -147,7 +172,7 @@ public class RagChatService {
                             sendEvent(emitter, "delta", Map.of("text", delta));
                         },
                         err -> {
-                            // 流式段异常：不落 ASSISTANT 消息（用户消息保留，可重新提问），计数不计
+                            // 流式段异常：不落 ASSISTANT 消息（USER 已在同步段落库并计数），可重新提问
                             streamFailed.set(true);
                             String msg = err.getMessage() == null
                                     ? err.getClass().getSimpleName() : err.getMessage();
@@ -156,15 +181,20 @@ public class RagChatService {
                             log.error("[流式问答] 生成失败 sessionId={}", sessionId, err);
                         },
                         () -> {
-                            // 流正常结束：异步落库 + done 事件
+                            // 流正常结束：S3#31 落库移出 Netty 事件循环线程，完成后补发 done 并结束连接
                             if (persisted.compareAndSet(false, true)) {
-                                ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg,
-                                        refs, full.toString(), startAt, firstTokenAt.get(), FALLBACK_MODEL, tenantId);
-                                if (aiMsg != null) {
-                                    sendEvent(emitter, "done", doneData(aiMsg));
-                                }
+                                long firstToken = firstTokenAt.get();
+                                persistExecutor.execute(() -> {
+                                    ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg,
+                                            refs, full.toString(), startAt, firstToken, FALLBACK_MODEL, tenantId);
+                                    if (aiMsg != null) {
+                                        sendEvent(emitter, "done", doneData(aiMsg));
+                                    }
+                                    emitter.complete();
+                                });
+                            } else {
+                                emitter.complete();
                             }
-                            emitter.complete();
                         });
 
         // 客户端断开：取消上游订阅。此时 Flux 的完成回调不会再触发，需在此兜底落库已生成内容，
@@ -281,8 +311,8 @@ public class RagChatService {
                     TokenEstimator.estimate(answerText), (int) latency, firstToken);
             // W8 Token 计量：问答消耗原子累加到租户（仅 LLM 路径；阈值兜底未调 LLM 不计）
             accumulateTokenUsage(aiMsg, tenantId);
-            // 计数与标题走原子 SQL：并发提问下读-改-写会丢失更新（计数少计、标题互相覆盖）
-            sessionService.increaseMessageCount(sessionId, 2);
+            // S3#32：ASSISTANT 消息计数 +1（USER 的 +1 已在同步段落库时完成）
+            sessionService.increaseMessageCount(sessionId, 1);
             if (session.getTitle() == null || session.getTitle().isBlank()) {
                 String q = userMsg.getContent();
                 sessionService.updateTitleIfBlank(sessionId,

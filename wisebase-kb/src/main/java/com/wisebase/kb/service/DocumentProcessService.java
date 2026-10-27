@@ -229,7 +229,12 @@ public class DocumentProcessService {
         }
         milvusRepository.insert(rows);
         esRepository.bulkIndex(esDocs);
-        documentMapper.markCompleted(docId, chunks.size());
+        // S3#35：切片数达到上限即说明 sliceStage 发生过截断（正常恰好等于上限的场景极罕见且提示无害），
+        // 落库提示让用户可感知「文档尾部内容未参与检索」，不再静默丢弃
+        String note = chunks.size() >= MAX_CHUNKS_PER_DOC
+                ? "切片数达到单文档上限 " + MAX_CHUNKS_PER_DOC + "，超出上限的内容已被截断（不参与向量化与检索）"
+                : null;
+        documentMapper.markCompleted(docId, chunks.size(), note);
         log.info("[管道] 索引完成 docId={}, 切片数={}", docId, chunks.size());
         return true;
     }

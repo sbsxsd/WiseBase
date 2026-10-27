@@ -24,7 +24,8 @@ instance.interceptors.request.use((config) => {
   return config
 })
 
-function gotoLogin() {
+/** 清除本地凭据并跳登录页（axios 拦截器与 SSE onopen 共用，保证 401 行为一致） */
+export function gotoLogin() {
   localStorage.removeItem('wb_token')
   localStorage.removeItem('wb_user')
   // 避免在 request.ts 里 import router 造成循环依赖，直接用 location

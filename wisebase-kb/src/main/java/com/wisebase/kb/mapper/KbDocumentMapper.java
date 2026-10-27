@@ -39,10 +39,11 @@ public interface KbDocumentMapper extends BaseMapper<KbDocument> {
     int casUpdateStatus(@Param("docId") Long docId, @Param("target") String target,
                         @Param("allowed") List<String> allowed);
 
-    /** 处理完成，回填切片数量 */
+    /** 处理完成，回填切片数量；reason 非空时落库提示（S3#35 切片截断标记），正常完成传 null */
     @Update("UPDATE kb_document SET status = 'COMPLETED', chunk_count = #{chunkCount}, "
-            + "fail_reason = NULL, update_time = NOW() WHERE id = #{docId} AND deleted = 0")
-    int markCompleted(@Param("docId") Long docId, @Param("chunkCount") int chunkCount);
+            + "fail_reason = #{reason}, update_time = NOW() WHERE id = #{docId} AND deleted = 0")
+    int markCompleted(@Param("docId") Long docId, @Param("chunkCount") int chunkCount,
+                      @Param("reason") String reason);
 
     /** 处理失败，记录原因并累加失败次数 */
     @Update("UPDATE kb_document SET status = 'FAILED', fail_reason = #{reason}, "

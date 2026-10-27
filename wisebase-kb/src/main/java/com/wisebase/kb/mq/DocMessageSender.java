@@ -51,9 +51,23 @@ public class DocMessageSender {
     /** 重试耗尽：投递死信，由死信消费者统一落 FAILED */
     public void sendDead(DocMessage failed, String stageRoutingKey, String reason) {
         send(RabbitConfig.DLX_EXCHANGE, RabbitConfig.RK_DEAD,
-                new DeadLetterMessage(failed.docId(), stageRoutingKey, failed.retryCount(), reason), failed.docId());
+                new DeadLetterMessage(failed.docId(), stageName(stageRoutingKey), failed.retryCount(), reason),
+                failed.docId());
         log.error("[管道] 自动重试耗尽，转死信 docId={}, stage={}, 已重试 {} 次, 原因={}",
                 failed.docId(), stageRoutingKey, failed.retryCount(), reason);
+    }
+
+    /**
+     * S3#37：死信 stage 存业务阶段名（解析/切片/索引）而非 routing key（doc.parse），
+     * 落库后的失败原因（"重试 N 次后失败[解析]"）对用户可读。
+     */
+    private static String stageName(String stageRoutingKey) {
+        return switch (stageRoutingKey) {
+            case RabbitConfig.RK_PARSE -> "解析";
+            case RabbitConfig.RK_SLICE -> "切片";
+            case RabbitConfig.RK_INDEX -> "索引";
+            default -> stageRoutingKey;
+        };
     }
 
     public int maxRetry() {

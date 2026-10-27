@@ -1,5 +1,5 @@
 import { fetchEventSource } from '@microsoft/fetch-event-source'
-import request from './request'
+import request, { gotoLogin } from './request'
 
 // ============ 类型 ============
 export interface ChatSession {
@@ -105,7 +105,12 @@ export async function askSSE(sessionId: number, question: string, handlers: AskH
     openWhenHidden: true,
     async onopen(resp) {
       if (resp.ok && resp.headers.get('content-type')?.includes('text/event-stream')) return
-      // 非 SSE 响应（鉴权失败/服务异常），尝试读取错误信息
+      // S3#29：与 axios 拦截器统一——HTTP 401 = 登录过期，清凭据跳登录
+      if (resp.status === 401) {
+        gotoLogin()
+        throw new Error('登录已过期，请重新登录')
+      }
+      // 非 SSE 响应（配额不足/参数错误/服务异常等），读取后端标准错误体提示
       let message = `请求失败（HTTP ${resp.status}）`
       try {
         const body = await resp.json()
@@ -122,7 +127,7 @@ export async function askSSE(sessionId: number, question: string, handlers: AskH
       }
       switch (ev.event) {
         case 'start': {
-          const info = (data ?? {}) as AskStartInfo
+          const info = (data ?? {}) as unknown as AskStartInfo
           handlers.onStart?.({ userMessageId: info.userMessageId ?? 0, searchQuery: info.searchQuery })
           break
         }

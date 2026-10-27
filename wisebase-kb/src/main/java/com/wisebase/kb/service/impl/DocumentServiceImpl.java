@@ -84,7 +84,8 @@ public class DocumentServiceImpl implements DocumentService {
             throw new BusinessException(ErrorCode.FILE_STORAGE_ERROR, "读取上传文件失败：" + e.getMessage());
         }
 
-        // 2. 落库为待处理状态
+        // 2. 落库为待处理状态（S3#34：insert 与 doc_count +1 纳入同一短事务，
+        //    避免单边失败导致文档记录在而 doc_count 不准；MinIO 孤儿由对账兜底）
         KbDocument document = new KbDocument();
         document.setKbId(kbId);
         document.setTenantId(tenantId);
@@ -96,8 +97,10 @@ public class DocumentServiceImpl implements DocumentService {
         document.setChunkCount(0);
         document.setRetryCount(0);
         document.setVersion(1);
-        documentMapper.insert(document);
-        knowledgeBaseService.changeDocCount(kbId, 1);
+        transactionTemplate.executeWithoutResult(tx -> {
+            documentMapper.insert(document);
+            knowledgeBaseService.changeDocCount(kbId, 1);
+        });
 
         log.info("[文档] 上传成功 docId={}, kbId={}, type={}, size={}B",
                 document.getId(), kbId, docType.getValue(), file.getSize());

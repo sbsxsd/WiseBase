@@ -117,13 +117,15 @@ export const useChatStore = defineStore('chat', () => {
         abortController.signal
       )
     } catch (err) {
-      // AbortError = 用户主动停止；其余为网络/服务异常
+      // AbortError = 用户主动停止；其余为网络/服务异常。
+      // S3#29：后端前置拒绝（配额/参数/权限等）现走 HTTP 错误体，onopen 会抛出带真实原因的 Error，直接展示
       const aborted = err instanceof DOMException && err.name === 'AbortError'
+      const reason = err instanceof Error && err.message ? err.message : ''
       placeholder.streaming = false
       if (aborted) {
         placeholder.content = placeholder.content || '（已停止生成）'
       } else if (!failed) {
-        placeholder.content = placeholder.content || '网络异常，请稍后重试'
+        placeholder.content = placeholder.content || reason || '网络异常，请稍后重试'
       }
     } finally {
       streaming.value = false

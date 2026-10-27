@@ -21,6 +21,9 @@ import java.io.IOException;
 @RequiredArgsConstructor
 public class DeadLetterConsumer {
 
+    /** S3#37：markFailed 失败（DB 不可用）重新入队前的退避时长，避免立即重投形成忙循环 */
+    private static final long REQUEUE_BACKOFF_MS = 5_000L;
+
     private final KbDocumentMapper documentMapper;
 
     @RabbitListener(queues = RabbitConfig.QUEUE_DLQ, containerFactory = "docListenerFactory")
@@ -33,7 +36,14 @@ public class DeadLetterConsumer {
             log.error("[死信] 已落 FAILED docId={}, stage={}, 原因={}", msg.docId(), msg.stage(), msg.reason());
             channel.basicAck(tag, false);
         } catch (Exception e) {
-            log.error("[死信] markFailed 失败，重新入队待恢复后补偿 docId={}", msg.docId(), e);
+            log.error("[死信] markFailed 失败，{}s 后重新入队待恢复后补偿 docId={}",
+                    REQUEUE_BACKOFF_MS / 1000, msg.docId(), e);
+            // S3#37：先退避再重新入队——DB 持续不可用时立即 nack(requeue) 会形成短时忙循环
+            try {
+                Thread.sleep(REQUEUE_BACKOFF_MS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
             channel.basicNack(tag, false, true);
         }
     }
