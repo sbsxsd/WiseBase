@@ -18,6 +18,14 @@ spring:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
     default-property-inclusion: non_null
+  ai:
+    openai:
+      # 与 chat/kb 服务同一把 SiliconFlow Key（agent 用 DeepSeek-V3 做 Function Calling 编排）
+      base-url: ${AI_BASE_URL:https://api.siliconflow.cn}
+      api-key: ${SILICONFLOW_API_KEY:sk-please-set-siliconflow-api-key}
+      chat:
+        options:
+          model: ${AI_CHAT_MODEL:deepseek-ai/DeepSeek-V3}
 
 mybatis-plus:
   configuration:
@@ -29,6 +37,17 @@ mybatis-plus:
       logic-not-delete-value: 0
 
 wisebase:
+  agent:
+    # kb 服务地址（kb_stats / kb_search 工具走 HTTP，透传用户 JWT）
+    kb:
+      base-url: ${KB_BASE_URL:http://localhost:8082}
+      connect-timeout-ms: ${KB_CONNECT_TIMEOUT_MS:2000}
+      read-timeout-ms: ${KB_READ_TIMEOUT_MS:10000}
+    # web_search 工具（Tavily）：key 为空 = 工具未启用，模型收到降级说明文本
+    web-search:
+      api-key: ${TAVILY_API_KEY:}
+      max-results: 3
+      read-timeout-ms: 8000
   auth:
     enabled: true
     secret: ${WISEBASE_AUTH_SECRET:wisebase-dev-jwt-secret-key-please-change-32bytes}
