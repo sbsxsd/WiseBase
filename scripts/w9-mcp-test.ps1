@@ -1,18 +1,26 @@
 ﻿# ============================================================
 # W9 MCP Server 自测脚本（② 知识库封装 MCP Server + ③ MCP 客户端联调）
-# 用法: powershell -File scripts\w9-mcp-test.ps1 [-KbId 19]  (需 UTF-8 BOM, PS 5.1+)
+# 用法: powershell -File scripts\w9-mcp-test.ps1 -McpToken <JWT> [-KbId 19]  (需 UTF-8 BOM, PS 5.1+)
 # 前置: auth(8081) / kb(8082) / agent(8084) 已启动,
 #       agent 启动命令注入 --wisebase.agent.mcp.token=<JWT>,
 #       Node/npx 可用（MCP Inspector 经 npx 拉起）
-# 说明: MCP 工具使用服务启动时注入的静态 token, 与 HTTP 请求头无关;
+# 说明: MCP 端点入站鉴权（S4 加固）：/sse 与 /mcp/message 须携带
+#       Authorization: Bearer <WISEBASE_MCP_TOKEN> 头; Inspector 经 --header 传入。
+#       服务端用该 token 出站访问 kb, 与入站鉴权同一把。
 #       -KbId 传服务 token 所属用户可访问的知识库 ID 时额外验证检索命中
 # ============================================================
 param(
+    [string]$McpToken = '',
     [long]$KbId = 0
 )
 $ErrorActionPreference = 'Continue'
 $Agent = 'http://localhost:8084'
 $pass  = 0; $fail = 0
+
+if (-not $McpToken) {
+    Write-Host "[错误] 缺少 -McpToken 参数（与 agent 启动注入的 --wisebase.agent.mcp.token 一致）" -ForegroundColor Red
+    exit 1
+}
 
 function Check($name, $actual, $expect) {
     if ($actual -eq $expect) { $script:pass++; Write-Host "  [PASS] $name" }
@@ -22,7 +30,8 @@ function Check($name, $actual, $expect) {
 # MCP Inspector CLI：经 SSE 传输与 agent 内嵌 MCP Server 通信（stderr 丢弃避免 npx 下载进度污染）
 function Mcp($method, $toolName, $toolArgs) {
     $cli = @('-y', '@modelcontextprotocol/inspector', '--cli', "$Agent/sse",
-        '--transport', 'sse', '--method', $method)
+        '--transport', 'sse', '--method', $method,
+        '--header', "Authorization: Bearer $McpToken")
     if ($toolName) { $cli += @('--tool-name', $toolName) }
     foreach ($a in $toolArgs) { $cli += @('--tool-arg', $a) }
     $out = & npx @cli 2>$null
@@ -30,6 +39,15 @@ function Mcp($method, $toolName, $toolArgs) {
 }
 
 Write-Host "===== W9 MCP Server 自测 ====="
+
+# ---- T-1 MCP 入站鉴权（S4 加固回归）：无令牌/错令牌一律 401 ----
+Write-Host "[T-1] MCP 入站鉴权"
+$noToken = (& curl.exe -s -o NUL -w '%{http_code}' -m 3 "$Agent/sse")
+$badToken = (& curl.exe -s -o NUL -w '%{http_code}' -m 3 -H 'Authorization: Bearer wrong-token' "$Agent/sse")
+$noParamToken = (& curl.exe -s -o NUL -w '%{http_code}' -m 3 "$Agent/sse?token=$McpToken")
+Check "T-1 无令牌访问 /sse (401)"        $noToken 401
+Check "T-1 错误令牌访问 /sse (401)"      $badToken 401
+Check "T-1 ?token= URL 参数不再放行 (401)" $noParamToken 401
 
 # ---- T0 健康检查 ----
 Write-Host "[T0] agent 服务健康"

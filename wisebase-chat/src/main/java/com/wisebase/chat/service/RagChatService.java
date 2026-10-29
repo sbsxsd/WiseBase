@@ -112,14 +112,16 @@ public class RagChatService {
         ChatSession session;
         String searchQuery;
         Long tenantId;
+        long reservedTokens;
         try {
             session = sessionService.requireOwned(sessionId);
             // 关键：流式回调运行在 Reactor/Netty 线程，届时 UserContext 已被 AuthInterceptor 清理，
             // 故必须在请求线程同步段捕获 tenantId 并透传，否则 Token 计量与配额校验永远拿不到租户
             tenantId = UserContext.getTenantId();
             String question = request.getQuestion().trim();
-            // W8 配额拦截：本月 Token 余量不足直接拒绝（P1-15），预估按用户输入计
-            checkTokenQuota(tenantId, TokenEstimator.estimate(question));
+            // W8 配额拦截（S4 加固：原子预留模型）——单条条件 UPDATE「used + 预估 <= 配额」预留，
+            // 消除原先 check-then-act 两步的竞态（并发提问可合力越过配额）；流结束后按实际用量补差校准
+            reservedTokens = reserveTokenQuota(tenantId, TokenEstimator.estimate(question));
             List<ChatMessage> history = recentHistory(sessionId);
             userMsg = saveMessage(sessionId, ChatMessage.ROLE_USER, question,
                     null, null, null, null, null, null);
@@ -148,7 +150,7 @@ public class RagChatService {
             log.info("[阈值兜底] sessionId={}, refs={} 条, max 精排分 {} < {}，跳过 LLM 直接回复未找到",
                     sessionId, refs.size(), maxRerank == null ? "N/A" : String.format("%.4f", maxRerank),
                     searchProperties.getRelevanceThreshold());
-            return fallbackAnswer(emitter, session, sessionId, userMsg, refs, searchQuery, tenantId);
+            return fallbackAnswer(emitter, session, sessionId, userMsg, refs, searchQuery, tenantId, reservedTokens);
         }
 
         // start 事件携带实际检索用查询（与用户原话不同即说明改写生效），前端调试页可见
@@ -172,13 +174,14 @@ public class RagChatService {
                             sendEvent(emitter, "delta", Map.of("text", delta));
                         },
                         err -> {
-                            // 流式段异常：不落 ASSISTANT 消息（USER 已在同步段落库并计数），可重新提问
+                            // 流式段异常：不落 ASSISTANT 消息（USER 已在同步段落库并计数），可重新提问。
+                            // 配额：LLM 已部分消耗，保留预留量按预估计费（防反复失败刷配额），不补差
                             streamFailed.set(true);
                             String msg = err.getMessage() == null
                                     ? err.getClass().getSimpleName() : err.getMessage();
                             sendEvent(emitter, "error", Map.of("message", msg));
                             emitter.complete();
-                            log.error("[流式问答] 生成失败 sessionId={}", sessionId, err);
+                            log.error("[流式问答] 生成失败 sessionId={}, 按预留 {} tokens 计费", sessionId, reservedTokens, err);
                         },
                         () -> {
                             // 流正常结束：S3#31 落库移出 Netty 事件循环线程，完成后补发 done 并结束连接
@@ -186,7 +189,8 @@ public class RagChatService {
                                 long firstToken = firstTokenAt.get();
                                 persistExecutor.execute(() -> {
                                     ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg,
-                                            refs, full.toString(), startAt, firstToken, FALLBACK_MODEL, tenantId);
+                                            refs, full.toString(), startAt, firstToken, FALLBACK_MODEL, tenantId,
+                                            reservedTokens);
                                     if (aiMsg != null) {
                                         sendEvent(emitter, "done", doneData(aiMsg));
                                     }
@@ -203,7 +207,7 @@ public class RagChatService {
             disposable.dispose();
             if (!streamFailed.get() && persisted.compareAndSet(false, true)) {
                 persistAssistant(session, sessionId, userMsg, refs, full.toString(),
-                        startAt, firstTokenAt.get(), FALLBACK_MODEL, tenantId);
+                        startAt, firstTokenAt.get(), FALLBACK_MODEL, tenantId, reservedTokens);
                 log.info("[流式问答] 连接提前断开，已落库已生成内容 sessionId={}, 输出{}字",
                         sessionId, full.length());
             }
@@ -211,7 +215,8 @@ public class RagChatService {
         emitter.onTimeout(() -> {
             if (persisted.compareAndSet(false, true)) {
                 ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg,
-                        refs, full.toString(), startAt, firstTokenAt.get(), FALLBACK_MODEL, tenantId);
+                        refs, full.toString(), startAt, firstTokenAt.get(), FALLBACK_MODEL, tenantId,
+                        reservedTokens);
                 if (aiMsg != null) {
                     sendEvent(emitter, "done", doneData(aiMsg));
                 }
@@ -224,16 +229,19 @@ public class RagChatService {
     /**
      * 阈值兜底路径：检索 Top1 相关度低于阈值时，以固定话术代替 LLM 生成，
      * 复用同一 SSE 事件协议（start → refs → delta → done），消息照常落库保证会话连续。
+     * 未实际调用 LLM：释放预留量，保持「兜底不计费」口径（与 W8 一致）。
      */
     private SseEmitter fallbackAnswer(SseEmitter emitter, ChatSession session, Long sessionId,
-                                      ChatMessage userMsg, List<RefVO> refs, String searchQuery, Long tenantId) {
+                                      ChatMessage userMsg, List<RefVO> refs, String searchQuery,
+                                      Long tenantId, long reservedTokens) {
         sendEvent(emitter, "start", Map.of("userMessageId", userMsg.getId(), "searchQuery", searchQuery));
         sendEvent(emitter, "refs", refs);
         long startAt = System.currentTimeMillis();
         String answer = "知识库中未找到与该问题相关的内容，请换个问法，或先上传相关文档。";
         sendEvent(emitter, "delta", Map.of("text", answer));
+        releaseReservation(tenantId, reservedTokens, "阈值兜底未调 LLM");
         ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg, refs, answer,
-                startAt, System.currentTimeMillis(), NO_RELEVANCE_MODEL, tenantId);
+                startAt, System.currentTimeMillis(), NO_RELEVANCE_MODEL, tenantId, 0);
         if (aiMsg != null) {
             sendEvent(emitter, "done", doneData(aiMsg));
         }
@@ -242,46 +250,62 @@ public class RagChatService {
     }
 
     /**
-     * Token 配额校验（W8 P1-15）：已用 + 预估 > 月度配额即拒绝。
-     * 预估仅按用户输入计（refs/历史部分比例小，由配额余量自然吸收）。
+     * Token 配额原子预留（W8 P1-15 + S4 竞态加固）：
+     * 单条条件 UPDATE「used + 预估 <= quota」完成校验+占用，返回 0 行即余量不足，
+     * 并发提问无法再靠 check-then-act 时间窗合力越过配额。
+     * 预估仅按用户输入计（refs/历史部分在结束后补差校准，软超支以单请求 Prompt 大小为界）。
+     * 返回实际预留量；未计量场景（无租户/配额未跟踪）返回 0。
      */
-    private void checkTokenQuota(Long tenantId, long estimatedTokens) {
+    private long reserveTokenQuota(Long tenantId, long estimatedTokens) {
         if (tenantId == null) {
-            return; // 系统内部调用无用户上下文，不做配额限制
+            return 0; // 系统内部调用无用户上下文，不做配额限制
         }
         Long quota = tenantQuotaMapper.selectTokenQuota(tenantId);
         if (quota == null) {
-            return; // 租户不存在/停用会话校验已拦截，此处不重复报错
+            return 0; // 租户不存在/停用会话校验已拦截，此处不重复报错
         }
-        long used = tenantQuotaMapper.selectUsedToken(tenantId);
-        if (used + estimatedTokens > quota) {
+        if (tenantQuotaMapper.tryReserveToken(tenantId, estimatedTokens) == 0) {
+            long used = tenantQuotaMapper.selectUsedToken(tenantId);
             log.warn("[问答] Token 配额不足 tenantId={}, 已用={}, 配额={}", tenantId, used, quota);
             throw new BusinessException(ErrorCode.TOKEN_QUOTA_EXCEEDED,
                     "本月 Token 配额已用尽（已用 " + used + " / 配额 " + quota + "），请联系管理员调整配额");
         }
+        return estimatedTokens;
     }
 
-    /**
-     * 问答消耗原子累加到租户 used_token。
-     * 阈值兜底路径（no-relevance-fallback）未实际调用 LLM，不计入消耗；
-     * 累加失败仅记录日志（计量属旁路逻辑，不影响问答主流程）。
-     */
-    private void accumulateTokenUsage(ChatMessage aiMsg, Long tenantId) {
-        if (NO_RELEVANCE_MODEL.equals(aiMsg.getModel())) {
-            return;
-        }
-        long delta = (aiMsg.getInputTokens() == null ? 0 : aiMsg.getInputTokens())
-                + (aiMsg.getOutputTokens() == null ? 0 : aiMsg.getOutputTokens());
-        if (delta <= 0) {
-            return;
-        }
-        if (tenantId == null) {
+    /** 释放预留（阈值兜底等未调 LLM 的路径），失败仅记录日志 */
+    private void releaseReservation(Long tenantId, long reservedTokens, String reason) {
+        if (tenantId == null || reservedTokens <= 0) {
             return;
         }
         try {
-            tenantQuotaMapper.addUsedToken(tenantId, delta);
+            tenantQuotaMapper.adjustUsedToken(tenantId, -reservedTokens);
         } catch (Exception e) {
-            log.warn("[问答] Token 计量累加失败 tenantId={}, delta={}: {}", tenantId, delta, e.getMessage());
+            log.warn("[问答] Token 预留释放失败 tenantId={}, delta=-{}: {}",
+                    tenantId, reservedTokens, e.getMessage());
+        }
+    }
+
+    /**
+     * 计量校准（W8 Token 计量 + S4 补差模型）：按「实际用量 - 预留量」原子补差。
+     * 调用前提：ASSISTANT 消息落库且确实调用了 LLM（阈值兜底路径预留已在入口释放，传 0 即跳过）；
+     * 补差失败仅记录日志（计量属旁路逻辑，不影响问答主流程）。
+     */
+    private void reconcileTokenUsage(ChatMessage aiMsg, Long tenantId, long reservedTokens) {
+        if (tenantId == null || reservedTokens <= 0 || NO_RELEVANCE_MODEL.equals(aiMsg.getModel())) {
+            return;
+        }
+        long actual = (aiMsg.getInputTokens() == null ? 0 : aiMsg.getInputTokens())
+                + (aiMsg.getOutputTokens() == null ? 0 : aiMsg.getOutputTokens());
+        long delta = actual - reservedTokens;
+        if (delta == 0) {
+            return;
+        }
+        try {
+            tenantQuotaMapper.adjustUsedToken(tenantId, delta);
+        } catch (Exception e) {
+            log.warn("[问答] Token 计量校准失败 tenantId={}, actual={}, reserved={}: {}",
+                    tenantId, actual, reservedTokens, e.getMessage());
         }
     }
 
@@ -297,10 +321,11 @@ public class RagChatService {
         return done;
     }
 
-    /** 流结束/连接中断后落库 ASSISTANT 消息并更新会话，返回落库后的消息 */
+    /** 流结束/连接中断后落库 ASSISTANT 消息并更新会话，返回落库后的消息。
+     *  reservedTokens 为同步段原子预留量（0 = 未计量/兜底路径已另行释放），用于结束后补差校准 */
     private ChatMessage persistAssistant(ChatSession session, Long sessionId, ChatMessage userMsg,
                                          List<RefVO> refs, String answer, long startAt, long firstTokenAt,
-                                         String model, Long tenantId) {
+                                         String model, Long tenantId, long reservedTokens) {
         try {
             long latency = System.currentTimeMillis() - startAt;
             Integer firstToken = firstTokenAt > 0 ? (int) (firstTokenAt - startAt) : null;
@@ -309,8 +334,8 @@ public class RagChatService {
                     toJson(refs), model,
                     TokenEstimator.estimate(buildPrompt(refs, recentHistory(sessionId), "")),
                     TokenEstimator.estimate(answerText), (int) latency, firstToken);
-            // W8 Token 计量：问答消耗原子累加到租户（仅 LLM 路径；阈值兜底未调 LLM 不计）
-            accumulateTokenUsage(aiMsg, tenantId);
+            // W8 Token 计量 + S4 补差模型：实际用量与预留量原子校准（仅 LLM 路径）
+            reconcileTokenUsage(aiMsg, tenantId, reservedTokens);
             // S3#32：ASSISTANT 消息计数 +1（USER 的 +1 已在同步段落库时完成）
             sessionService.increaseMessageCount(sessionId, 1);
             if (session.getTitle() == null || session.getTitle().isBlank()) {

@@ -93,8 +93,9 @@ public class AuthInterceptor implements HandlerInterceptor {
         if (header != null && header.startsWith(BEARER_PREFIX)) {
             return header.substring(BEARER_PREFIX.length()).trim();
         }
-        // 兼容 SSE / 无法设置 Header 的场景
-        return request.getParameter("token");
+        // S4#39：不再回退 ?token= URL 参数——JWT 进入访问日志/Referer/代理日志属于信息泄露；
+        // 本项目 SSE 均为 POST + fetch-event-source，可正常携带 Authorization 头，无需该兼容
+        return null;
     }
 
     private void writeUnauthorized(HttpServletResponse response, ErrorCode errorCode) throws IOException {

@@ -69,7 +69,8 @@ wisebase:
       - /api/agent/ping
       - /error
       - /actuator/**
-      # MCP SSE 端点免 JWT 拦截：鉴权在工具层由 WISEBASE_MCP_TOKEN 承担
+      # MCP SSE 端点免 JWT 拦截：入站由 McpAuthFilter 按 WISEBASE_MCP_TOKEN 静态令牌鉴权
+      # （未配置令牌时拒绝所有入站请求），出站工具层用同一把令牌访问 kb 服务
       - /sse
       - /mcp/message
 

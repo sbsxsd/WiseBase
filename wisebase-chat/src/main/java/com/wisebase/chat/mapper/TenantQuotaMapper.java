@@ -23,8 +23,15 @@ public interface TenantQuotaMapper {
     @Select("SELECT COALESCE(used_token, 0) FROM tenant WHERE id = #{tenantId} AND deleted = 0")
     long selectUsedToken(@Param("tenantId") Long tenantId);
 
-    /** 原子累加已用 Token：问答落库后调用，并发提问下不会丢失更新 */
+    /** 原子预留：仅当 used + delta 不超配额时累加，返回 0 行 = 余量不足。
+     *  单条 UPDATE 条件更新消除 check-then-act 竞态（并发提问不能合力越过配额） */
     @Update("UPDATE tenant SET used_token = COALESCE(used_token, 0) + #{delta}, "
+            + "update_time = NOW() WHERE id = #{tenantId} AND deleted = 0 "
+            + "AND COALESCE(used_token, 0) + #{delta} <= quota_token")
+    int tryReserveToken(@Param("tenantId") Long tenantId, @Param("delta") long delta);
+
+    /** 计量校准：按「实际用量 - 预留量」原子补差（可为负数），结果钳制不低于 0 */
+    @Update("UPDATE tenant SET used_token = GREATEST(COALESCE(used_token, 0) + #{delta}, 0), "
             + "update_time = NOW() WHERE id = #{tenantId} AND deleted = 0")
-    int addUsedToken(@Param("tenantId") Long tenantId, @Param("delta") long delta);
+    int adjustUsedToken(@Param("tenantId") Long tenantId, @Param("delta") long delta);
 }

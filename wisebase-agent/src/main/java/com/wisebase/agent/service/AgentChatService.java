@@ -4,12 +4,15 @@ import com.wisebase.agent.client.KbClient;
 import com.wisebase.agent.client.TavilyClient;
 import com.wisebase.agent.config.AgentProperties;
 import com.wisebase.agent.dto.AgentChatRequest;
+import com.wisebase.agent.mapper.TenantQuotaMapper;
 import com.wisebase.agent.tool.DateTimeTool;
 import com.wisebase.agent.tool.KbTools;
 import com.wisebase.agent.tool.ToolNotifier;
 import com.wisebase.agent.tool.WebSearchTool;
+import com.wisebase.common.context.UserContext;
 import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
+import com.wisebase.common.util.TokenEstimator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,6 +25,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -42,8 +46,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * error {message}                           流式段失败
  * </pre>
  *
- * <p>无状态设计（W9 范围）：不落库、无会话、不计 Token 配额（chat 服务是计量主体），
- * 后续如需多轮记忆再扩展。
+ * <p>无状态设计（W9 范围）：不落库、无会话；Token 计量与 chat 对齐（S4 安全加固）——
+ * 问答前按用户输入原子预留配额，流结束后按「输入+输出估算」补差校准。
+ * 局限：tool_calls 多轮循环的中间消耗无法从流式 API 拿到 usage，计量偏低（差额即保护垫）。
  */
 @Slf4j
 @Service
@@ -56,16 +61,18 @@ public class AgentChatService {
     private final KbClient kbClient;
     private final TavilyClient tavilyClient;
     private final AgentProperties agentProperties;
+    private final TenantQuotaMapper tenantQuotaMapper;
     private final String modelName;
 
     public AgentChatService(ChatClient chatClient, KbClient kbClient, TavilyClient tavilyClient,
-                            AgentProperties agentProperties,
+                            AgentProperties agentProperties, TenantQuotaMapper tenantQuotaMapper,
                             @Value("${spring.ai.openai.chat.options.model:deepseek-ai/DeepSeek-V3}")
                             String modelName) {
         this.chatClient = chatClient;
         this.kbClient = kbClient;
         this.tavilyClient = tavilyClient;
         this.agentProperties = agentProperties;
+        this.tenantQuotaMapper = tenantQuotaMapper;
         this.modelName = modelName;
     }
 
@@ -77,6 +84,11 @@ public class AgentChatService {
     public SseEmitter chat(AgentChatRequest request) {
         String question = request.getQuestion().trim();
         String authHeader = requireAuthHeader();
+        // 请求线程同步段捕获 tenantId（Reactor 线程中 UserContext 已被清理，同 chat 捕获 authHeader 的套路）
+        Long tenantId = UserContext.getTenantId();
+        // 配额预留（S4：agent 此前完全绕过 Token 配额）：
+        // 同步段抛 BusinessException 交全局异常处理器返回标准错误体，SSE 尚未开始
+        long reservedTokens = reserveTokenQuota(tenantId, TokenEstimator.estimate(question));
 
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         long startAt = System.currentTimeMillis();
@@ -85,6 +97,8 @@ public class AgentChatService {
         StringBuffer full = new StringBuffer();
         AtomicLong firstTokenAt = new AtomicLong(0);
         AtomicInteger toolCallCount = new AtomicInteger(0);
+        // 计量只做一次：complete 与 error 回调互斥，但 dispose 场景可能重复触发，CAS 防重
+        AtomicBoolean metered = new AtomicBoolean(false);
 
         ToolNotifier notifier = (started, toolName, summary) -> {
             if (started) {
@@ -113,6 +127,10 @@ public class AgentChatService {
                                 sendEvent(emitter, "delta", Map.of("text", delta));
                             },
                             err -> {
+                                // 流式失败：LLM 已部分消耗，保留预留量按预估计费（防反复失败刷配额）
+                                if (metered.compareAndSet(false, true)) {
+                                    logMetering(tenantId, reservedTokens, question, "失败按预留计费");
+                                }
                                 String msg = err.getMessage() == null
                                         ? err.getClass().getSimpleName() : err.getMessage();
                                 log.error("[Agent] 生成失败 question={}", question, err);
@@ -120,6 +138,11 @@ public class AgentChatService {
                                 emitter.complete();
                             },
                             () -> {
+                                // 流正常结束：按「问题 + 最终回答」校准实际用量（多轮循环中间消耗未计入）
+                                if (metered.compareAndSet(false, true)) {
+                                    long actual = TokenEstimator.estimate(question) + TokenEstimator.estimate(full.toString());
+                                    adjustUsedToken(tenantId, actual - reservedTokens);
+                                }
                                 long latency = System.currentTimeMillis() - startAt;
                                 Map<String, Object> done = new HashMap<>();
                                 done.put("model", modelName);
@@ -170,6 +193,43 @@ public class AgentChatService {
                     .append("，涉及该知识库的问题可直接用此 ID 调用 kb_search，无需先调 kb_stats。");
         }
         return sb.toString();
+    }
+
+    /**
+     * 配额预留：原子条件 UPDATE（used + delta <= quota 才累加），
+     * 消除 check-then-act 竞态。返回实际预留量；未计量场景（无租户/配额未跟踪）返回 0。
+     */
+    private long reserveTokenQuota(Long tenantId, long estimatedTokens) {
+        if (tenantId == null) {
+            return 0;
+        }
+        Long quota = tenantQuotaMapper.selectTokenQuota(tenantId);
+        if (quota == null) {
+            return 0; // 租户不存在/停用由 JWT 解析侧拦截，此处不重复报错
+        }
+        if (tenantQuotaMapper.tryReserveToken(tenantId, estimatedTokens) == 0) {
+            long used = tenantQuotaMapper.selectUsedToken(tenantId);
+            log.warn("[Agent] Token 配额不足 tenantId={}, 已用={}, 配额={}", tenantId, used, quota);
+            throw new BusinessException(ErrorCode.TOKEN_QUOTA_EXCEEDED,
+                    "本月 Token 配额已用尽（已用 " + used + " / 配额 " + quota + "），请联系管理员调整配额");
+        }
+        return estimatedTokens;
+    }
+
+    /** 计量校准补差（可为负数），失败仅记录日志——计量属旁路逻辑，不影响问答主流程 */
+    private void adjustUsedToken(Long tenantId, long delta) {
+        if (tenantId == null || delta == 0) {
+            return;
+        }
+        try {
+            tenantQuotaMapper.adjustUsedToken(tenantId, delta);
+        } catch (Exception e) {
+            log.warn("[Agent] Token 计量校准失败 tenantId={}, delta={}: {}", tenantId, delta, e.getMessage());
+        }
+    }
+
+    private void logMetering(Long tenantId, long reserved, String question, String action) {
+        log.info("[Agent] Token 计量 tenantId={}, 预留={}（{}）, question={}", tenantId, reserved, action, question);
     }
 
     /**
