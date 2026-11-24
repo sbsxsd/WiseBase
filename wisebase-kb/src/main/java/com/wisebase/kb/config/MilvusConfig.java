@@ -24,8 +24,28 @@ public class MilvusConfig {
     public MilvusClientV2 milvusClient(MilvusProperties properties) {
         ConnectConfig config = ConnectConfig.builder()
                 .uri("http://" + properties.getHost() + ":" + properties.getPort())
+                .connectTimeoutMs(properties.getConnectTimeoutMs())
+                .rpcDeadlineMs(properties.getRpcDeadlineMs())
                 .build();
-        return new MilvusClientV2(config);
+        // Milvus SDK 的初始 Connect RPC 内部固定 1s deadline，冷启动时容易失败；
+        // 这里做有限重试，避免 Docker 刚重启时 kb 直接启动失败。
+        for (int attempt = 1; attempt <= 10; attempt++) {
+            try {
+                return new MilvusClientV2(config);
+            } catch (Exception e) {
+                if (attempt == 10) {
+                    throw e;
+                }
+                log.warn("[WiseBase] Milvus 连接失败（第 {} 次），2s 后重试：{}", attempt, e.getMessage());
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+        throw new IllegalStateException("Milvus 连接失败");
     }
 
     @Bean

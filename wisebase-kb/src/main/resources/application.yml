@@ -76,8 +76,14 @@ wisebase:
     expire-minutes: 720
     exclude-paths:
       - /api/kb/ping
+      - /api/internal/**
       - /error
       - /actuator/**
+  # 内部服务调用令牌（teach -> kb），生产必须用环境变量覆盖
+  internal:
+    token: ${WISEBASE_INTERNAL_TOKEN:wisebase-dev-internal-token}
+    # 严格模式：令牌为仓库公开默认值时拒绝启动；生产置 true
+    strict: ${WISEBASE_INTERNAL_STRICT:false}
   minio:
     endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
     access-key: ${MINIO_ACCESS_KEY:minioadmin}
@@ -103,6 +109,10 @@ wisebase:
   milvus:
     host: ${MILVUS_HOST:localhost}
     port: 19530
+    # Milvus 冷启动/端口代理较慢时，默认 0.8s 连接超时容易导致 kb 启动失败
+    connect-timeout-ms: ${MILVUS_CONNECT_TIMEOUT_MS:10000}
+    # SDK 默认单次 RPC deadline 约 0.8s，集合加载/冷启动时需放宽
+    rpc-deadline-ms: ${MILVUS_RPC_DEADLINE_MS:30000}
     collection: kb_chunk_vector
   # Elasticsearch（W3，连接复用 spring.elasticsearch.uris，这里只管索引名）
   es:
