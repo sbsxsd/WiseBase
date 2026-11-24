@@ -40,7 +40,7 @@ public class ChatMessage {
 
     private Integer outputTokens;
 
-    /** 总延迟 ms（提问到回答完成） */
+    /** 生成段耗时 ms（从开始订阅 LLM 流到流结束，不含前置检索与落库） */
     private Integer latencyMs;
 
     /** 首 Token 延迟 ms，仅流式有 */

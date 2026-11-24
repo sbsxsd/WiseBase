@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.wisebase.kb.enums.KbType;
 import com.wisebase.kb.enums.SliceStrategyType;
 import lombok.Data;
 
@@ -44,6 +45,9 @@ public class KnowledgeBase {
 
     /** PRIVATE / TENANT / PUBLIC */
     private String visibility;
+
+    /** USER=用户库；RESEARCH=教学研究素材库（租户共享，普通列表不可见） */
+    private KbType kbType;
 
     /** 文档数量（冗余字段，避免列表页 count 查询） */
     private Integer docCount;

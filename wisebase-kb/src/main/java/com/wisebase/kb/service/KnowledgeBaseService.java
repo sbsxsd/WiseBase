@@ -36,6 +36,12 @@ public interface KnowledgeBaseService {
      */
     KnowledgeBase requireManageable(Long kbId);
 
+    /**
+     * 内部服务读取校验：显式传入 tenantId/userId（MQ 线程无 UserContext）。
+     * 允许 RESEARCH 研究素材库；USER 库仍按 owner/TENANT 可见性校验。
+     */
+    KnowledgeBase requireReadableForUser(Long kbId, Long tenantId, Long userId);
+
     /** 文档数量增减（供文档服务调用） */
     void changeDocCount(Long kbId, int delta);
 }

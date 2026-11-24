@@ -19,6 +19,8 @@ public class KnowledgeBaseVO {
     private Integer sliceSize;
     private Integer sliceOverlap;
     private String visibility;
+    /** USER / RESEARCH（内部研究库不会出现在普通列表） */
+    private String kbType;
     /** 创建者用户ID，前端据此区分"我的/租户共享" */
     private Long ownerId;
     /** 当前用户是否可改删（创建者或 ADMIN）；只读的租户共享库为 false */
@@ -37,6 +39,7 @@ public class KnowledgeBaseVO {
         vo.setSliceSize(entity.getSliceSize());
         vo.setSliceOverlap(entity.getSliceOverlap());
         vo.setVisibility(entity.getVisibility());
+        vo.setKbType(entity.getKbType() == null ? null : entity.getKbType().getValue());
         vo.setOwnerId(entity.getOwnerId());
         vo.setManageable(manageable);
         vo.setDocCount(entity.getDocCount());

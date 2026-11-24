@@ -73,8 +73,9 @@ public class KbSearchClient {
             }
             return resp.data();
         } catch (RestClientResponseException e) {
-            throw new BusinessException(ErrorCode.SEARCH_FAILED,
-                    "检索服务调用失败：HTTP " + e.getStatusCode().value());
+            // S4#43：kb 的 401/403 不能被统一报成"检索失败/参数错误"，
+            // 否则登录过期或越权会被前端当成普通业务错误，无法触发跳登录
+            throw httpError(e, ErrorCode.SEARCH_FAILED, "检索服务调用");
         } catch (ResourceAccessException e) {
             log.error("[检索] kb 服务不可用（连接失败或超时）kbId={}", kbId, e);
             throw new BusinessException(ErrorCode.SEARCH_FAILED, "检索服务暂时不可用，请稍后重试");
@@ -100,12 +101,28 @@ public class KbSearchClient {
             }
             throw new BusinessException(ErrorCode.PARAM_ERROR, "知识库校验失败：" + message);
         } catch (RestClientResponseException e) {
-            throw new BusinessException(ErrorCode.PARAM_ERROR,
-                    "知识库校验调用失败：HTTP " + e.getStatusCode().value());
+            throw httpError(e, ErrorCode.SERVICE_UNAVAILABLE, "知识库校验调用");
         } catch (ResourceAccessException e) {
             log.error("[知识库校验] kb 服务不可用（连接失败或超时）kbId={}", kbId, e);
-            throw new BusinessException(ErrorCode.PARAM_ERROR, "知识库服务暂时不可用，请稍后重试");
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "知识库服务暂时不可用，请稍后重试");
         }
+    }
+
+    /**
+     * HTTP 状态 → 业务错误码（S4#43）：鉴权类错误保持原语义，5xx 用调用方给的降级码，
+     * 其余 4xx 视为参数/资源问题。message 保留 HTTP 状态便于排查。
+     */
+    private BusinessException httpError(RestClientResponseException e, ErrorCode fallback, String action) {
+        int status = e.getStatusCode().value();
+        return switch (status) {
+            case 401 -> new BusinessException(ErrorCode.UNAUTHORIZED);
+            case 403 -> new BusinessException(ErrorCode.FORBIDDEN);
+            case 404 -> new BusinessException(ErrorCode.KB_NOT_FOUND);
+            default -> {
+                ErrorCode code = status >= 500 ? fallback : ErrorCode.PARAM_ERROR;
+                yield new BusinessException(code, action + "失败：HTTP " + status);
+            }
+        };
     }
 
     private String authHeader() {

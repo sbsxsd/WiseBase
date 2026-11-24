@@ -123,8 +123,10 @@ public class DocumentServiceImpl implements DocumentService {
         knowledgeBaseService.requireReadable(kbId);
 
         Page<KbDocument> page = Page.of(query.getPageNum(), query.getPageSize());
+        // S4#40：分页 SQL 二次带 tenant_id，避免依赖上层校验导致纵深不足
         IPage<KbDocument> result = documentMapper.selectPage(page,
                 Wrappers.<KbDocument>lambdaQuery()
+                        .eq(KbDocument::getTenantId, currentTenantId())
                         .eq(KbDocument::getKbId, kbId)
                         .eq(query.getStatus() != null, KbDocument::getStatus, query.getStatus())
                         .like(StringUtils.hasText(query.getKeyword()),

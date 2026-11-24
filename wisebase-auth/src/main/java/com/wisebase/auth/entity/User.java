@@ -33,6 +33,9 @@ public class User {
     /** ADMIN / USER */
     private String role;
 
+    /** 状态：1 启用 0 禁用（S4#44，禁用后登录与 /me 均拒绝） */
+    private Integer status;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
 

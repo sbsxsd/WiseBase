@@ -14,6 +14,7 @@ import com.wisebase.kb.dto.KnowledgeBaseVO;
 import com.wisebase.kb.entity.KnowledgeBase;
 import com.wisebase.kb.entity.KbChunk;
 import com.wisebase.kb.entity.KbDocument;
+import com.wisebase.kb.enums.KbType;
 import com.wisebase.kb.enums.SliceStrategyType;
 import com.wisebase.kb.mapper.KbChunkMapper;
 import com.wisebase.kb.mapper.KbDocumentMapper;
@@ -83,6 +84,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         entity.setSliceSize(request.getSliceSize());
         entity.setSliceOverlap(request.getSliceOverlap());
         entity.setVisibility(request.getVisibility());
+        entity.setKbType(KbType.USER);
         entity.setDocCount(0);
         knowledgeBaseMapper.insert(entity);
 
@@ -149,6 +151,8 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         IPage<KnowledgeBase> result = knowledgeBaseMapper.selectPage(page,
                 Wrappers.<KnowledgeBase>lambdaQuery()
                         .eq(KnowledgeBase::getTenantId, tenantId)
+                        // 研究素材库仅内部可见，普通列表统一过滤
+                        .eq(KnowledgeBase::getKbType, KbType.USER)
                         // owner 维度过滤：我创建的 + 租户内共享(TENANT)的
                         .and(wrapper -> wrapper
                                 .eq(KnowledgeBase::getOwnerId, userId)
@@ -171,6 +175,10 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     @Override
     public KnowledgeBase requireReadable(Long kbId) {
         KnowledgeBase entity = loadInTenant(kbId);
+        if (KbType.RESEARCH.equals(entity.getKbType())) {
+            // 研究素材库只允许内部接口访问，用户侧按不存在处理
+            throw new BusinessException(ErrorCode.KB_NOT_FOUND);
+        }
         if (!manageable(entity) && !VISIBILITY_TENANT.equals(entity.getVisibility())) {
             // PRIVATE 且非创建者：按"不存在"返回，避免泄露他人数据的存在性
             throw new BusinessException(ErrorCode.KB_NOT_FOUND);
@@ -181,11 +189,30 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     @Override
     public KnowledgeBase requireManageable(Long kbId) {
         KnowledgeBase entity = loadInTenant(kbId);
-        if (!manageable(entity)) {
+        if (KbType.RESEARCH.equals(entity.getKbType()) || !manageable(entity)) {
             // 租户共享(TENANT)库对非创建者只读：改写删一律按"不存在"返回
             throw new BusinessException(ErrorCode.KB_NOT_FOUND);
         }
         return entity;
+    }
+
+    @Override
+    public KnowledgeBase requireReadableForUser(Long kbId, Long tenantId, Long userId) {
+        if (kbId == null || tenantId == null || userId == null) {
+            throw new BusinessException(ErrorCode.KB_NOT_FOUND);
+        }
+        KnowledgeBase entity = knowledgeBaseMapper.selectById(kbId);
+        if (entity == null || !entity.getTenantId().equals(tenantId)) {
+            throw new BusinessException(ErrorCode.KB_NOT_FOUND);
+        }
+        // 内部链路允许研究素材库
+        if (KbType.RESEARCH.equals(entity.getKbType())) {
+            return entity;
+        }
+        if (userId.equals(entity.getOwnerId()) || VISIBILITY_TENANT.equals(entity.getVisibility())) {
+            return entity;
+        }
+        throw new BusinessException(ErrorCode.KB_NOT_FOUND);
     }
 
     /** 取知识库并校验租户归属；不存在或跨租户一律 KB_NOT_FOUND */

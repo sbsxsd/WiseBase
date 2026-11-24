@@ -1,6 +1,8 @@
 package com.wisebase.chat.service;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wisebase.chat.client.KbSearchClient;
 import com.wisebase.chat.dto.MessageVO;
 import com.wisebase.chat.dto.SessionVO;
@@ -11,6 +13,8 @@ import com.wisebase.chat.mapper.ChatSessionMapper;
 import com.wisebase.common.context.UserContext;
 import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
+import com.wisebase.common.result.PageQuery;
+import com.wisebase.common.result.PageResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -44,12 +48,15 @@ public class SessionService {
         return SessionVO.from(session);
     }
 
-    /** 我的会话列表（倒序） */
-    public List<SessionVO> list() {
-        return sessionMapper.selectList(Wrappers.<ChatSession>lambdaQuery()
+    /** 我的会话列表（按更新时间倒序分页；S4#44 防止会话多时一次全量返回） */
+    public PageResult<SessionVO> list(PageQuery query) {
+        Page<ChatSession> page = Page.of(query.getPageNum(), query.getPageSize());
+        IPage<ChatSession> result = sessionMapper.selectPage(page,
+                Wrappers.<ChatSession>lambdaQuery()
                         .eq(ChatSession::getUserId, UserContext.getUserId())
-                        .orderByDesc(ChatSession::getUpdateTime))
-                .stream().map(SessionVO::from).toList();
+                        .orderByDesc(ChatSession::getUpdateTime));
+        return PageResult.of(result.getRecords().stream().map(SessionVO::from).toList(),
+                result.getTotal(), result.getCurrent(), result.getSize());
     }
 
     /** 会话消息历史（升序，ASSISTANT 消息的 refs 已解析） */

@@ -5,6 +5,8 @@ import com.wisebase.chat.dto.MessageVO;
 import com.wisebase.chat.dto.SessionCreateRequest;
 import com.wisebase.chat.dto.SessionVO;
 import com.wisebase.chat.service.SessionService;
+import com.wisebase.common.result.PageQuery;
+import com.wisebase.common.result.PageResult;
 import com.wisebase.common.result.Result;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -34,10 +36,10 @@ public class SessionController {
         return Result.success("创建成功", sessionService.create(request.getKbId()));
     }
 
-    /** 我的会话列表 */
+    /** 我的会话列表（分页）；PageResult 已继承 Result，直接返回 */
     @GetMapping("/sessions")
-    public Result<List<SessionVO>> list() {
-        return Result.success(sessionService.list());
+    public PageResult<SessionVO> list(@Valid PageQuery query) {
+        return sessionService.list(query);
     }
 
     /** 会话消息历史（含引用溯源） */
