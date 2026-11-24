@@ -15,8 +15,10 @@ import java.util.List;
  *
  * <p>与 {@link KbTools}（Function Calling，per-request 实例 + 用户 JWT 透传）的差异：
  * MCP 会话由外部客户端经 mcp-remote 桥接发起，没有用户请求线程可捕获 authHeader，
- * 故使用配置侧静态 token（{@code WISEBASE_MCP_TOKEN}）——与 MCP 生态惯例一致
- * （如 filesystem server 通过环境变量注入 PAT），同样满足用户隔离硬约束。
+ * 故使用服务端配置的出站令牌 kb-token（{@code WISEBASE_MCP_KB_TOKEN}，某用户的有效 JWT）——
+ * 与 MCP 生态惯例一致（如 filesystem server 通过环境变量注入 PAT）。kb-token 只保存在
+ * 服务端，与 MCP 客户端持有的入站 client-token 凭据分离（SEC-06）：客户端令牌
+ * 只能连上 MCP，无法用它直连 kb 越权读取数据。
  *
  * <p>本类为 Spring 单例，经 {@code MethodToolCallbackProvider} 注册后由
  * spring-ai-starter-mcp-server-webmvc 自动同步为 MCP tools（SSE 端点 /sse）。
@@ -33,7 +35,7 @@ public class McpKbTools {
 
     public McpKbTools(KbClient kbClient, AgentProperties properties) {
         this.kbClient = kbClient;
-        this.token = properties.getMcp().getToken();
+        this.token = properties.getMcp().effectiveKbToken();
         this.searchTopK = properties.getMcp().getSearchTopK();
     }
 
@@ -115,6 +117,7 @@ public class McpKbTools {
     }
 
     private static final String CONFIG_HINT =
-            "WiseBase MCP 服务未配置访问令牌（环境变量 WISEBASE_MCP_TOKEN）。"
-                    + "请在 Claude 桌面端 mcp-remote 配置的 --header 中填入有效的 Bearer token 后重试。";
+            "WiseBase MCP 服务未配置 kb 访问令牌（环境变量 WISEBASE_MCP_KB_TOKEN，需为某用户的"
+                    + "有效 JWT）。请在 agent 启动参数或环境变量中注入后重试；"
+                    + "该令牌由服务端持有，与 MCP 客户端的入站令牌相互独立。";
 }

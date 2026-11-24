@@ -55,8 +55,13 @@ wisebase:
       api-key: ${TAVILY_API_KEY:}
       max-results: 3
       read-timeout-ms: 8000
-    # MCP 工具（kb_list / kb_search）访问 kb 服务的静态用户 token（Claude 桌面端联调）
+    # MCP 凭据（SEC-06 入站/出站分离）：
+    # - client-token：MCP 客户端访问 /sse、/mcp/message 的静态令牌（McpAuthFilter 校验，fail closed）
+    # - kb-token：agent 工具层访问 kb 的用户 JWT（仅服务端持有，客户端令牌无法直连 kb）
+    # - token：旧版共用令牌，仅为兼容保留；对应新令牌未配置时回退生效
     mcp:
+      client-token: ${WISEBASE_MCP_CLIENT_TOKEN:}
+      kb-token: ${WISEBASE_MCP_KB_TOKEN:}
       token: ${WISEBASE_MCP_TOKEN:}
       search-top-k: 5
   auth:
@@ -69,8 +74,8 @@ wisebase:
       - /api/agent/ping
       - /error
       - /actuator/**
-      # MCP SSE 端点免 JWT 拦截：入站由 McpAuthFilter 按 WISEBASE_MCP_TOKEN 静态令牌鉴权
-      # （未配置令牌时拒绝所有入站请求），出站工具层用同一把令牌访问 kb 服务
+      # MCP SSE 端点免 JWT 拦截：入站由 McpAuthFilter 按 WISEBASE_MCP_CLIENT_TOKEN 静态令牌鉴权
+      # （未配置时拒绝所有入站请求），出站工具层用 WISEBASE_MCP_KB_TOKEN（用户 JWT）访问 kb 服务
       - /sse
       - /mcp/message
 

@@ -24,9 +24,9 @@ import java.security.MessageDigest;
  * 此前这两个端点完全裸奔——任何能到达 8084 的调用方都可经 MCP 工具读取
  * WISEBASE_MCP_TOKEN 所属用户的全部知识库。
  *
- * <p>方案：入站校验静态令牌（与出站调 kb 用同一把 WISEBASE_MCP_TOKEN）：
+ * <p>方案：入站校验静态令牌 client-token（与出站调 kb 的 kb-token 凭据分离，SEC-06）：
  * <ul>
- *   <li>客户端须携带 {@code Authorization: Bearer <token>} 头（MCP Inspector --header、
+ *   <li>客户端须携带 {@code Authorization: Bearer <client-token>} 头（MCP Inspector --header、
  *       mcp-remote --header 均支持自定义头，Claude 桌面端配置见 docs/claude-mcp-setup.md）</li>
  *   <li>令牌未配置（空值）时<strong>拒绝所有入站请求</strong>——安全默认，fail closed，
  *       与出站侧"未配置返回提示文本"的宽松语义不同：出站只影响功能，入站是安全边界</li>
@@ -53,11 +53,11 @@ public class McpAuthFilter implements Filter {
 
         String provided = extractToken(req);
         if (expectedToken.length == 0) {
-            reject(resp, "MCP 服务未配置访问令牌（WISEBASE_MCP_TOKEN），已拒绝访问");
+            reject(resp, "MCP 服务未配置入站访问令牌（WISEBASE_MCP_CLIENT_TOKEN），已拒绝访问");
             return;
         }
         if (provided == null || !constantTimeEquals(provided)) {
-            reject(resp, "MCP 访问令牌缺失或错误：请携带 Authorization: Bearer <WISEBASE_MCP_TOKEN> 头");
+            reject(resp, "MCP 访问令牌缺失或错误：请携带 Authorization: Bearer <WISEBASE_MCP_CLIENT_TOKEN> 头");
             return;
         }
         chain.doFilter(request, response);

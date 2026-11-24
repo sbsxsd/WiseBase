@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.wisebase.kb.config.EmbeddingProperties;
 import com.wisebase.kb.config.MilvusProperties;
+import io.milvus.orm.iterator.QueryIterator;
 import io.milvus.v2.client.MilvusClientV2;
 import io.milvus.v2.common.DataType;
 import io.milvus.v2.common.IndexParam;
@@ -14,11 +15,14 @@ import io.milvus.v2.service.collection.request.DropCollectionReq;
 import io.milvus.v2.service.collection.request.HasCollectionReq;
 import io.milvus.v2.service.vector.request.DeleteReq;
 import io.milvus.v2.service.vector.request.InsertReq;
+import io.milvus.v2.service.vector.request.QueryIteratorReq;
 import io.milvus.v2.service.vector.request.QueryReq;
 import io.milvus.v2.service.vector.request.SearchReq;
+import io.milvus.v2.service.vector.request.UpsertReq;
 import io.milvus.v2.service.vector.request.data.FloatVec;
 import io.milvus.v2.service.vector.response.QueryResp;
 import io.milvus.v2.service.vector.response.SearchResp;
+import io.milvus.response.QueryResultsWrapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Repository;
 
@@ -152,6 +156,32 @@ public class MilvusRepository {
             return;
         }
         ensureCollection();
+        client.insert(InsertReq.builder()
+                .collectionName(properties.getCollection())
+                .data(toMilvusRows(rows))
+                .build());
+        log.info("[WiseBase] Milvus 写入 {} 条向量", rows.size());
+    }
+
+    /**
+     * 按主键覆盖写入（对账补齐专用）：vector_id 已存在时覆盖原行而不是追加。
+     *
+     * <p>Milvus 的 insert 允许主键重复，同一 vector_id 会落多行，检索时重复命中；
+     * 对账窗口内若该向量已被并发写入（对账快照过期），upsert 保证幂等。
+     */
+    public void upsert(List<VectorRow> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        ensureCollection();
+        client.upsert(UpsertReq.builder()
+                .collectionName(properties.getCollection())
+                .data(toMilvusRows(rows))
+                .build());
+        log.info("[WiseBase] Milvus upsert {} 条向量", rows.size());
+    }
+
+    private List<JsonObject> toMilvusRows(List<VectorRow> rows) {
         List<JsonObject> data = new ArrayList<>(rows.size());
         for (VectorRow row : rows) {
             JsonObject obj = new JsonObject();
@@ -168,11 +198,7 @@ public class MilvusRepository {
             obj.add("embedding", vec);
             data.add(obj);
         }
-        client.insert(InsertReq.builder()
-                .collectionName(properties.getCollection())
-                .data(data)
-                .build());
-        log.info("[WiseBase] Milvus 写入 {} 条向量", rows.size());
+        return data;
     }
 
     /**
@@ -231,24 +257,37 @@ public class MilvusRepository {
 
     /**
      * 拉取某知识库下全量向量的 vector_id/doc_id（三端对账用）。
-     * limit 取 Milvus query 单次上限 16384，演示级数据量足够。
+     *
+     * <p>QueryIterator 分批拉取（batchSize=1000），不受单次 query 16384 行上限约束——
+     * 原 limit(16384) 在大知识库下会静默截断，被截掉的向量会被误判为"缺失"而重复补写。
      */
     public List<VectorMeta> listByKb(Long kbId) {
         ensureCollection();
-        QueryResp resp = client.query(QueryReq.builder()
-                .collectionName(properties.getCollection())
-                .filter("kb_id == " + kbId)
-                .outputFields(List.of("vector_id", "doc_id"))
-                .limit(16384)
-                .build());
         List<VectorMeta> metas = new ArrayList<>();
-        for (QueryResp.QueryResult r : resp.getQueryResults()) {
-            Object vid = r.getEntity().get("vector_id");
-            Object did = r.getEntity().get("doc_id");
-            if (vid != null) {
-                metas.add(new VectorMeta(String.valueOf(vid),
-                        did == null ? null : ((Number) did).longValue()));
+        QueryIterator iterator = client.queryIterator(QueryIteratorReq.builder()
+                .collectionName(properties.getCollection())
+                .expr("kb_id == " + kbId)
+                .outputFields(List.of("vector_id", "doc_id"))
+                .batchSize(1000L)
+                .ignoreGrowing(true)
+                .build());
+        try {
+            while (true) {
+                List<QueryResultsWrapper.RowRecord> batch = iterator.next();
+                if (batch == null || batch.isEmpty()) {
+                    break;
+                }
+                for (QueryResultsWrapper.RowRecord record : batch) {
+                    Object vid = record.get("vector_id");
+                    Object did = record.get("doc_id");
+                    if (vid != null) {
+                        metas.add(new VectorMeta(String.valueOf(vid),
+                                did == null ? null : ((Number) did).longValue()));
+                    }
+                }
             }
+        } finally {
+            iterator.close();
         }
         return metas;
     }

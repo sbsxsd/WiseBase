@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
   askSSE,
@@ -30,6 +30,8 @@ export const useChatStore = defineStore('chat', () => {
   const streaming = ref(false)
 
   let abortController: AbortController | null = null
+  // 请求序号：切换会话后丢弃过期的历史响应，防止旧会话消息覆盖新会话（CHAT-02）
+  let loadSeq = 0
 
   async function loadSessions() {
     const body = await listSessions()
@@ -40,6 +42,7 @@ export const useChatStore = defineStore('chat', () => {
     const body = await createSession(kbId)
     await loadSessions()
     currentSessionId.value = body.data.id
+    loadSeq++
     messages.value = []
     return body.data
   }
@@ -48,14 +51,17 @@ export const useChatStore = defineStore('chat', () => {
     await deleteSession(id)
     if (currentSessionId.value === id) {
       currentSessionId.value = null
+      loadSeq++
       messages.value = []
     }
     await loadSessions()
   }
 
   async function loadMessages(sessionId: number) {
+    const seq = ++loadSeq
     currentSessionId.value = sessionId
     const body = await listMessages(sessionId)
+    if (seq !== loadSeq) return // 期间已切换会话/重置列表，丢弃过期响应
     messages.value = body.data
   }
 
@@ -71,7 +77,9 @@ export const useChatStore = defineStore('chat', () => {
 
     // 1. 本地先渲染用户气泡 + 助手占位气泡
     messages.value.push({ role: 'USER', content: question })
-    const placeholder: ChatMsg = { role: 'ASSISTANT', content: '', streaming: true, refs: [] }
+    // CHAT-01：占位气泡必须是 reactive 代理——直接修改原始对象会绕过依赖收集，
+    // 流式增量（content/refs）不会触发视图更新
+    const placeholder = reactive<ChatMsg>({ role: 'ASSISTANT', content: '', streaming: true, refs: [] })
     messages.value.push(placeholder)
 
     streaming.value = true

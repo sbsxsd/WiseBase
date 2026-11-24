@@ -57,15 +57,36 @@ public class AgentProperties {
     public static class Mcp {
 
         /**
-         * MCP 工具（kb_list / kb_search）访问 kb 服务使用的静态用户 token，
-         * 环境变量 WISEBASE_MCP_TOKEN 注入，禁止硬编码入库。
-         *
-         * <p>MCP 会话由 Claude 桌面端等外部客户端发起（经 mcp-remote 桥接），
-         * 没有可透传的用户请求线程，故按 MCP 生态惯例（如 filesystem server 用 PAT）
-         * 在客户端配置侧写入 token——天然满足用户隔离：只能查 token 主人的知识库。
-         * 为空时工具仍注册，调用时返回配置提示文本，避免 tool schema 漂移。
+         * 入站访问令牌（MCP 客户端 → agent），环境变量 WISEBASE_MCP_CLIENT_TOKEN 注入。
+         * 仅用于 /sse、/mcp/message 的静态令牌校验，不用于访问 kb——
+         * 客户端持有它只能连上 MCP，拿不到任何 kb 数据。
+         */
+        private String clientToken = "";
+
+        /**
+         * 出站调用 kb 的用户 JWT（agent → kb），环境变量 WISEBASE_MCP_KB_TOKEN 注入，
+         * 只保存在服务端、不下发给 MCP 客户端（SEC-06 凭据分离）。
+         * 决定 MCP 工具能查询哪个用户的知识库；为空时工具仍注册，
+         * 调用时返回配置提示文本，避免 tool schema 漂移。
+         */
+        private String kbToken = "";
+
+        /**
+         * 旧版共用令牌（环境变量 WISEBASE_MCP_TOKEN）：同时充当入站与出站凭据。
+         * SEC-06 已拆分为 client-token / kb-token，本字段仅作兼容回退——
+         * 对应新令牌未配置时生效，两把新令牌都配置时不再使用。
          */
         private String token = "";
+
+        /** 入站校验实际生效的令牌：client-token 优先，未配置回退旧共用 token */
+        public String effectiveClientToken() {
+            return StringUtils.hasText(clientToken) ? clientToken : token;
+        }
+
+        /** 出站调 kb 实际生效的令牌：kb-token 优先，未配置回退旧共用 token */
+        public String effectiveKbToken() {
+            return StringUtils.hasText(kbToken) ? kbToken : token;
+        }
 
         /** kb_search 每次返回的切片条数：与 chat 服务 RAG 链路一致取 Top5 */
         private int searchTopK = 5;
