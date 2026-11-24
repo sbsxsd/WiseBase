@@ -89,8 +89,8 @@ if (-not $ready) { Write-Host "  服务启动失败" -ForegroundColor Red; Stop-
 Write-Host "`n=========== 一、同租户双账号（owner 隔离前置） ===========" -ForegroundColor Cyan
 # 不传 tenantName -> 均进入默认租户 1，用于验证同租户内的 owner 维度隔离
 $uA = "w8a$stamp"; $uB = "w8b$stamp"
-$regA = PostJson "http://localhost:8081/api/auth/register" "{`"username`":`"$uA`",`"password`":`"123456`",`"nickname`":`"W8用户A`"}" $null
-$regB = PostJson "http://localhost:8081/api/auth/register" "{`"username`":`"$uB`",`"password`":`"123456`",`"nickname`":`"W8用户B`"}" $null
+$regA = PostJson "http://localhost:8081/api/auth/register" "{`"username`":`"$uA`",`"password`":`"W8Test2026Pass`",`"nickname`":`"W8用户A`"}" $null
+$regB = PostJson "http://localhost:8081/api/auth/register" "{`"username`":`"$uB`",`"password`":`"W8Test2026Pass`",`"nickname`":`"W8用户B`"}" $null
 Check "注册用户A" $regA.code 200
 Check "注册用户B" $regB.code 200
 $tokenA = $regA.data.token; $tokenB = $regB.data.token
@@ -137,7 +137,7 @@ $rcBody = (curl.exe -s -X POST "http://localhost:8082/api/kb/reconcile/run" -H "
 Check "  业务码应 403" $rcBody.code 403
 # 直接提权用户B 为 ADMIN 后重试（模拟管理员）
 & $Mysql -uroot -p123456 -e "use wisebase; update user set role='ADMIN' where username='$uB';" 2>$null
-$adminLogin = PostJson "http://localhost:8081/api/auth/login" "{`"username`":`"$uB`",`"password`":`"123456`"}" $null
+$adminLogin = PostJson "http://localhost:8081/api/auth/login" "{`"username`":`"$uB`",`"password`":`"W8Test2026Pass`"}" $null
 $adminToken = $adminLogin.data.token
 $rcAdmin = HttpCode "http://localhost:8082/api/kb/reconcile/run" "POST" $adminToken
 Check "ADMIN 调对账接口（HTTP 应 200）" $rcAdmin 200
@@ -153,7 +153,7 @@ Check "超配额上传（应 1012）" $quotaUp.code 1012
 
 Write-Host "`n=========== 七、跨租户隔离 ===========" -ForegroundColor Cyan
 $uC = "w8c$stamp"
-$regC = PostJson "http://localhost:8081/api/auth/register" "{`"username`":`"$uC`",`"password`":`"123456`",`"nickname`":`"W8用户C`",`"tenantName`":`"W8隔离租户$stamp`"}" $null
+$regC = PostJson "http://localhost:8081/api/auth/register" "{`"username`":`"$uC`",`"password`":`"W8Test2026Pass`",`"nickname`":`"W8用户C`",`"tenantName`":`"W8隔离租户$stamp`"}" $null
 Check "注册新租户用户C" $regC.code 200
 $tokenC = $regC.data.token
 Check "  C 与 A 不同租户" (@($regC.data.tenantId -ne $regA.data.tenantId)[0]) 'True'
@@ -163,7 +163,7 @@ Check "  C 检索 A 共享库（应 1101）" (PostJson "http://localhost:8082/ap
 
 Write-Host "`n=========== 八、注册不得加入已有租户（#22） ===========" -ForegroundColor Cyan
 # 用已存在租户名再次注册，应被拒绝（1014），而非加入该租户
-$joinTry = PostJson "http://localhost:8081/api/auth/register" "{`"username`":`"w8join$stamp`",`"password`":`"123456`",`"nickname`":`"尝试加入`",`"tenantName`":`"W8隔离租户$stamp`"}" $null
+$joinTry = PostJson "http://localhost:8081/api/auth/register" "{`"username`":`"w8join$stamp`",`"password`":`"W8Test2026Pass`",`"nickname`":`"尝试加入`",`"tenantName`":`"W8隔离租户$stamp`"}" $null
 Check "凭已有租户名注册（应 1014 拒绝）" $joinTry.code 1014
 
 Write-Host "`n=========== 九、无 Token 访问 ===========" -ForegroundColor Cyan

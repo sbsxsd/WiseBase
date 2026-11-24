@@ -2,12 +2,13 @@
 # W9 MCP Server 自测脚本（② 知识库封装 MCP Server + ③ MCP 客户端联调）
 # 用法: powershell -File scripts\w9-mcp-test.ps1 -McpToken <JWT> [-KbId 19]  (需 UTF-8 BOM, PS 5.1+)
 # 前置: auth(8081) / kb(8082) / agent(8084) 已启动,
-#       agent 启动命令注入 --wisebase.agent.mcp.token=<JWT>,
+#       agent 启动注入 --wisebase.agent.mcp.client-token=<令牌> --wisebase.agent.mcp.kb-token=<JWT>
+#       （或旧版共用 --wisebase.agent.mcp.token=<JWT>，SEC-06 分离后兼容回退）,
 #       Node/npx 可用（MCP Inspector 经 npx 拉起）
-# 说明: MCP 端点入站鉴权（S4 加固）：/sse 与 /mcp/message 须携带
-#       Authorization: Bearer <WISEBASE_MCP_TOKEN> 头; Inspector 经 --header 传入。
-#       服务端用该 token 出站访问 kb, 与入站鉴权同一把。
-#       -KbId 传服务 token 所属用户可访问的知识库 ID 时额外验证检索命中
+# 说明: MCP 端点入站鉴权（S4 加固 + SEC-06 凭据分离）：/sse 与 /mcp/message 须携带
+#       Authorization: Bearer <client-token> 头; 出站访问 kb 由 agent 服务端用 kb-token
+#       完成，与入站令牌分离（客户端令牌无法直连 kb）。
+#       -KbId 传 kb-token 所属用户可访问的知识库 ID 时额外验证检索命中
 # ============================================================
 param(
     [string]$McpToken = '',
@@ -18,7 +19,7 @@ $Agent = 'http://localhost:8084'
 $pass  = 0; $fail = 0
 
 if (-not $McpToken) {
-    Write-Host "[错误] 缺少 -McpToken 参数（与 agent 启动注入的 --wisebase.agent.mcp.token 一致）" -ForegroundColor Red
+    Write-Host "[错误] 缺少 -McpToken 参数（与 agent 启动注入的 --wisebase.agent.mcp.client-token 一致）" -ForegroundColor Red
     exit 1
 }
 
