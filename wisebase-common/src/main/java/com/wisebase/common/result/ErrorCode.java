@@ -59,7 +59,27 @@ public enum ErrorCode {
     SESSION_NOT_FOUND(1301, "会话不存在"),
     LLM_CALL_FAILED(1311, "大模型调用失败"),
     ALL_MODEL_UNAVAILABLE(1312, "所有模型均不可用，请稍后重试"),
-    RATE_LIMIT_EXCEEDED(1321, "请求过于频繁，请稍后重试");
+    RATE_LIMIT_EXCEEDED(1321, "请求过于频繁，请稍后重试"),
+
+    /* ========== 教学知识库 14xx ========== */
+    TEACH_GOAL_NOT_FOUND(1401, "学习目标不存在"),
+    TEACH_GOAL_STATUS_ILLEGAL(1402, "学习目标状态不允许该操作"),
+    TEACH_GOAL_NOT_READY(1403, "学习目标信息未齐备，请继续澄清"),
+    TEACH_PLAN_NOT_FOUND(1411, "学习路线不存在"),
+    TEACH_PLAN_STATUS_ILLEGAL(1412, "学习路线状态不允许该操作"),
+    TEACH_LESSON_NOT_FOUND(1421, "讲解文档不存在"),
+    TEACH_LESSON_STATUS_ILLEGAL(1422, "讲解文档状态不允许该操作"),
+    TEACH_SECTION_NOT_FOUND(1423, "讲解章节不存在"),
+    TEACH_JOB_NOT_FOUND(1431, "生成任务不存在"),
+    TEACH_JOB_STATUS_ILLEGAL(1432, "生成任务状态不允许该操作"),
+    TEACH_SOURCE_FETCH_FAILED(1441, "权威来源抓取失败"),
+    TEACH_SOURCE_INSUFFICIENT(1442, "权威来源不足，仅能基于用户资料生成"),
+    TEACH_SOURCE_DOMAIN_FORBIDDEN(1443, "来源域名不被允许"),
+    TEACH_MODEL_OUTPUT_INVALID(1444, "模型结构化输出非法"),
+    TEACH_BUDGET_EXCEEDED(1451, "生成预算已用尽"),
+    TEACH_RENDER_FAILED(1452, "文档渲染失败"),
+    TEACH_JOB_CONCURRENCY_EXCEEDED(1453, "并发生成任务超限"),
+    TEACH_REGENERATE_ILLEGAL(1454, "文档当前状态不允许重生成");
 
     /** 错误码 */
     private final int code;

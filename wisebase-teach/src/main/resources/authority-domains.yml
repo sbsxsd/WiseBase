@@ -1,0 +1,24 @@
+# 首发学科：计算机 / AI
+# 等级：1=官方文档/标准组织，2=学术/权威机构，3=知名社区，4=一般网页
+wisebase:
+  teach:
+    authority:
+      default-level: 4
+      min-official-sources: 2
+      subjects:
+        computer-ai:
+          - { domain: docs.python.org,        level: 1, tag: language }
+          - { domain: pytorch.org,            level: 1, tag: ai }
+          - { domain: tensorflow.org,         level: 1, tag: ai }
+          - { domain: huggingface.co,         level: 1, tag: ai }
+          - { domain: developer.mozilla.org,  level: 1, tag: web }
+          - { domain: nodejs.org,             level: 1, tag: web }
+          - { domain: spring.io,              level: 1, tag: backend }
+          - { domain: docs.spring.io,         level: 1, tag: backend }
+          - { domain: kubernetes.io,          level: 1, tag: infra }
+          - { domain: docker.com,             level: 1, tag: infra }
+          - { domain: arxiv.org,              level: 2, tag: paper }
+          - { domain: acm.org,                level: 2, tag: paper }
+          - { domain: ieee.org,               level: 2, tag: paper }
+          - { domain: github.com,             level: 3, tag: code }
+          - { domain: stackoverflow.com,      level: 3, tag: qa }

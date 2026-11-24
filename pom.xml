@@ -17,6 +17,7 @@
         <module>wisebase-kb</module>
         <module>wisebase-chat</module>
         <module>wisebase-agent</module>
+        <module>wisebase-teach</module>
     </modules>
 
     <properties>

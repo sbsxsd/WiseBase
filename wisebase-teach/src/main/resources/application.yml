@@ -1,0 +1,95 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: wisebase-teach
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/wisebase?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:123456}
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      database: 0
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:admin}
+    password: ${RABBITMQ_PASSWORD:admin}
+    listener:
+      simple:
+        prefetch: 1
+        concurrency: 1
+        max-concurrency: ${TEACH_SECTION_CONCURRENCY:2}
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    default-property-inclusion: non_null
+  ai:
+    openai:
+      base-url: ${AI_BASE_URL:https://api.siliconflow.cn}
+      api-key: ${SILICONFLOW_API_KEY:sk-please-set-siliconflow-api-key}
+      chat:
+        options:
+          model: ${AI_CHAT_MODEL:deepseek-ai/DeepSeek-V3}
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+wisebase:
+  auth:
+    enabled: true
+    secret: ${WISEBASE_AUTH_SECRET:wisebase-dev-jwt-secret-key-please-change-32bytes}
+    strict-secret: ${WISEBASE_AUTH_STRICT:false}
+    expire-minutes: 720
+    exclude-paths:
+      - /api/teach/ping
+      - /error
+      - /actuator/**
+  # 严格模式：内部令牌为仓库默认值时拒绝启动；生产置 true
+  internal:
+    strict: ${WISEBASE_INTERNAL_STRICT:false}
+  teach:
+    kb:
+      base-url: ${KB_BASE_URL:http://localhost:8082}
+      internal-token: ${WISEBASE_INTERNAL_TOKEN:wisebase-dev-internal-token}
+      connect-timeout-ms: 2000
+      read-timeout-ms: 10000
+    generation:
+      # P0 大纲章节数上限
+      max-sections: 12
+      default-token-budget: 200000
+      max-token-budget: 400000
+      section-concurrency: ${TEACH_SECTION_CONCURRENCY:2}
+      max-active-jobs-per-user: 1
+      max-active-jobs-per-tenant: 3
+      review-threshold: 70
+    research:
+      # P0 关闭外部权威检索，仅使用用户知识库；P1 打开
+      enabled: ${TEACH_RESEARCH_ENABLED:false}
+      max-pages-per-section: 4
+      reuse-days: 7
+    authority:
+      config-path: classpath:authority-domains.yml
+
+logging:
+  level:
+    com.wisebase: debug
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always

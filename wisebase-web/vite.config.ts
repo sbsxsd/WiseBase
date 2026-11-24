@@ -7,6 +7,7 @@ import vue from '@vitejs/plugin-vue'
 // - /api/auth/**      → auth 服务   :8081
 // - /api/chat/**      → chat 服务   :8083
 // - /api/kb|documents|search → kb 服务 :8082
+// - /api/teach/**     → teach 服务  :8085
 export default defineConfig({
   plugins: [vue()],
   resolve: {
@@ -21,7 +22,8 @@ export default defineConfig({
       '/api/chat': 'http://localhost:8083',
       '/api/kb': 'http://localhost:8082',
       '/api/documents': 'http://localhost:8082',
-      '/api/search': 'http://localhost:8082'
+      '/api/search': 'http://localhost:8082',
+      '/api/teach': 'http://localhost:8085'
     }
   }
 })
