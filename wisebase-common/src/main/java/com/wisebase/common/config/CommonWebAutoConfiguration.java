@@ -3,6 +3,7 @@ package com.wisebase.common.config;
 import com.wisebase.common.exception.GlobalExceptionHandler;
 import com.wisebase.common.web.ResponseResultAdvice;
 import com.wisebase.common.web.TraceIdFilter;
+import com.wisebase.common.web.UserContextCleanupFilter;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
@@ -15,6 +16,12 @@ import org.springframework.context.annotation.Bean;
  */
 @AutoConfiguration
 public class CommonWebAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean
+    public UserContextCleanupFilter userContextCleanupFilter() {
+        return new UserContextCleanupFilter();
+    }
 
     @Bean
     @ConditionalOnMissingBean

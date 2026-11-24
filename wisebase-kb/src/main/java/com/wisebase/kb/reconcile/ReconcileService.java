@@ -88,11 +88,25 @@ public class ReconcileService {
         }
     }
 
-    /** 执行一轮全量对账 */
+    /** 执行一轮全量对账（系统定时任务使用，跨租户） */
     public ReconcileReport reconcileAll() {
+        List<KnowledgeBase> kbs = knowledgeBaseMapper.selectList(Wrappers.emptyWrapper());
+        return reconcileKbs(kbs, null);
+    }
+
+    /**
+     * 按租户对账：只处理该租户的知识库、文档与 MinIO 前缀，
+     * 避免任一租户 ADMIN 通过手动接口影响其他租户的数据。
+     */
+    public ReconcileReport reconcileTenant(Long tenantId) {
+        List<KnowledgeBase> kbs = knowledgeBaseMapper.selectList(
+                Wrappers.<KnowledgeBase>lambdaQuery().eq(KnowledgeBase::getTenantId, tenantId));
+        return reconcileKbs(kbs, tenantId);
+    }
+
+    private ReconcileReport reconcileKbs(List<KnowledgeBase> kbs, Long tenantId) {
         int milvusDeleted = 0, milvusRepaired = 0, esDeleted = 0, esRepaired = 0;
 
-        List<KnowledgeBase> kbs = knowledgeBaseMapper.selectList(Wrappers.emptyWrapper());
         for (KnowledgeBase kb : kbs) {
             List<KbChunk> chunks = chunkMapper.selectList(Wrappers.<KbChunk>lambdaQuery()
                     .eq(KbChunk::getKbId, kb.getId()));
@@ -114,10 +128,11 @@ public class ReconcileService {
             esRepaired += es[1];
         }
 
-        int[] minio = reconcileMinio();
+        int[] minio = reconcileMinio(tenantId);
         ReconcileReport report = new ReconcileReport(
                 milvusDeleted, milvusRepaired, esDeleted, esRepaired, minio[0], minio[1]);
-        log.info("[对账] 全量对账完成, 知识库数={}: {}", kbs.size(), report);
+        log.info("[对账] {}对账完成, 知识库数={}: {}",
+                tenantId == null ? "全量" : "租户" + tenantId, kbs.size(), report);
         return report;
     }
 
@@ -150,7 +165,9 @@ public class ReconcileService {
         int repaired = 0;
         if (!missing.isEmpty()) {
             List<MilvusRepository.VectorRow> rows = buildVectorRows(missing);
-            milvusRepository.insert(rows);
+            // upsert 而非 insert：对账快照过期或并发写入时 vector_id 已存在，
+            // insert 会造成同主键多行、检索重复命中；upsert 按主键覆盖幂等
+            milvusRepository.upsert(rows);
             repaired = rows.size();
         }
         if (!orphans.isEmpty() || repaired > 0) {
@@ -235,17 +252,22 @@ public class ReconcileService {
     /**
      * MinIO 侧巡检：派生对象孤儿直接删；原文孤儿仅告警（删除原文不可逆，防误删，人工确认后处理）。
      *
+     * @param tenantId 为空时扫描全桶（系统定时任务）；否则只扫描该租户对象前缀
      * @return [删除的孤儿派生对象数, 原文孤儿对象数]
      */
-    private int[] reconcileMinio() {
+    private int[] reconcileMinio(Long tenantId) {
         Set<String> known = new HashSet<>();
-        List<KbDocument> documents = documentMapper.selectList(Wrappers.emptyWrapper());
+        List<KbDocument> documents = tenantId == null
+                ? documentMapper.selectList(Wrappers.emptyWrapper())
+                : documentMapper.selectList(Wrappers.<KbDocument>lambdaQuery()
+                        .eq(KbDocument::getTenantId, tenantId));
         for (KbDocument doc : documents) {
             known.add(doc.getObjectKey());
             known.add(DocumentProcessService.derivedKey(doc.getObjectKey()));
         }
 
-        List<String> objects = storageService.listByPrefix("");
+        String prefix = tenantId == null ? "" : tenantId + "/";
+        List<String> objects = storageService.listByPrefix(prefix);
         int derivedDeleted = 0, originalOrphan = 0;
         for (String key : objects) {
             if (known.contains(key)) {

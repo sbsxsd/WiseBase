@@ -3,6 +3,7 @@ package com.wisebase.common.config;
 import com.wisebase.common.util.JwtUtil;
 import com.wisebase.common.web.AuthInterceptor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -28,10 +29,18 @@ public class WebAuthAutoConfiguration implements WebMvcConfigurer {
 
     private final AuthProperties authProperties;
     private final Environment environment;
+    /**
+     * 用 ObjectProvider 延迟取 Bean：proxyBeanMethods=false 时直调 authInterceptor() 会新建实例，
+     * 导致业务侧自定义的 JwtUtil/AuthInterceptor 被绕过。
+     */
+    private final ObjectProvider<AuthInterceptor> authInterceptorProvider;
 
-    public WebAuthAutoConfiguration(AuthProperties authProperties, Environment environment) {
+    public WebAuthAutoConfiguration(AuthProperties authProperties,
+                                    Environment environment,
+                                    ObjectProvider<AuthInterceptor> authInterceptorProvider) {
         this.authProperties = authProperties;
         this.environment = environment;
+        this.authInterceptorProvider = authInterceptorProvider;
     }
 
     @Bean
@@ -62,7 +71,7 @@ public class WebAuthAutoConfiguration implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(authInterceptor(jwtUtil()))
+        registry.addInterceptor(authInterceptorProvider.getObject())
                 .addPathPatterns("/**")
                 .excludePathPatterns(authProperties.getExcludePaths());
         log.info("[WiseBase] 鉴权拦截器已注册，放行路径 {} 条", authProperties.getExcludePaths().length);

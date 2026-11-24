@@ -48,7 +48,7 @@ WiseBase/
 ├── wisebase-chat/              # 对话服务（:8083）：会话/RAG/SSE/溯源
 ├── wisebase-agent/             # Agent 服务（:8084）：FunctionCall/简报/MCP
 ├── docker/docker-compose.yml   # 中间件一键编排
-└── sql/01_schema.sql           # 建表脚本（首次启动自动执行）
+└── wisebase-auth/src/main/resources/db/migration  # Flyway 建表/迁移脚本（V1 基线 + 后续版本）
 ```
 
 ## 快速开始
@@ -60,10 +60,15 @@ WiseBase/
 ### 2. 启动中间件
 
 **方式 A：本机已装 MySQL + Docker 跑其余中间件（当前采用）**
-本机 MySQL 8.0 已运行（端口 3306，root/123456），库表已初始化，直接复用：
+本机 MySQL 8.0 已运行（端口 3306，root/123456），直接复用：
 ```bash
-mysql -uroot -p123456 < sql/01_schema.sql
+# 只需保证库存在；表结构由 wisebase-auth 启动时通过 Flyway 自动迁移
+mysql -uroot -p123456 -e "CREATE DATABASE IF NOT EXISTS wisebase DEFAULT CHARACTER SET utf8mb4"
 ```
+> `sql/01_schema.sql` 已保留为**本地全量重置脚本**（含 DROP TABLE，会清空数据），
+> 不要对存量库执行；存量库首次接入 Flyway 时会自动 baseline，无需手工迁移。
+> **启动顺序**：先启动 `wisebase-auth`（执行 Flyway 迁移），再启动 kb/chat/agent/teach；
+> 空库环境下其他服务若先启动会因缺表而报错。
 其余中间件由 Docker 提供（本机 3306 被占用，故不启动 compose 中的 mysql 服务）：
 ```bash
 # 首次需先构建带 ik 中文分词插件的 ES 镜像（见 docker/es/Dockerfile）
@@ -103,7 +108,8 @@ $resp = Invoke-WebRequest -Method Post -Uri "http://localhost:9200/_analyze" -Co
 # 需先停掉本机 MySQL：Stop-Service MySQL80（管理员）
 docker compose -f docker/docker-compose.yml up -d
 ```
-建表脚本会在 MySQL 容器**首次启动**时自动执行。
+建表与增量迁移由 `wisebase-auth` 启动时通过 Flyway 自动执行（`db/migration`），
+MySQL 容器不再挂载 `sql/` 目录，避免初始化阶段重复执行增量脚本。
 
 #### 国内镜像加速（已配置）
 Docker Hub 直连不通，已在 `C:\Users\<用户名>\.docker\daemon.json` 配置镜像源：

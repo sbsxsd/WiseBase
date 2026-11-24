@@ -1,5 +1,8 @@
 package com.wisebase.kb.controller;
 
+import com.wisebase.common.context.UserContext;
+import com.wisebase.common.exception.BusinessException;
+import com.wisebase.common.result.ErrorCode;
 import com.wisebase.common.result.Result;
 import com.wisebase.common.web.RequireRole;
 import com.wisebase.kb.reconcile.ReconcileService;
@@ -23,11 +26,20 @@ public class ReconcileController {
 
     private final ReconcileService reconcileService;
 
-    /** 手动触发一轮全量对账，返回修复摘要 */
+    /**
+     * 手动触发一轮对账，返回修复摘要。
+     *
+     * <p>只对当前登录用户所属租户执行；跨租户全量对账仅由系统定时任务触发，
+     * 避免租户 ADMIN 通过该接口影响其他租户的向量/索引/对象存储。
+     */
     @PostMapping("/run")
     @RequireRole("ADMIN")
     public Result<ReconcileService.ReconcileReport> run() {
-        ReconcileService.ReconcileReport report = reconcileService.reconcileAll();
+        Long tenantId = UserContext.getTenantId();
+        if (tenantId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        ReconcileService.ReconcileReport report = reconcileService.reconcileTenant(tenantId);
         return Result.success(report);
     }
 }

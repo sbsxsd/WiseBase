@@ -26,8 +26,8 @@ services:
       - "3306:3306"
     volumes:
       - mysql-data:/var/lib/mysql
-      # 首次启动自动执行建表脚本
-      - ../sql:/docker-entrypoint-initdb.d:ro
+      # 表结构不再由 initdb 执行：统一由 wisebase-auth 启动时的 Flyway 迁移（db/migration）
+      # 避免 01_schema 与增量迁移脚本在首次启动时重复 ALTER 报错
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
       interval: 10s

@@ -44,6 +44,7 @@ CREATE TABLE `user` (
     `password`    VARCHAR(100) NOT NULL COMMENT '密码(BCrypt)',
     `nickname`    VARCHAR(64)  DEFAULT NULL COMMENT '昵称',
     `role`        VARCHAR(20)  NOT NULL DEFAULT 'USER' COMMENT '角色：ADMIN/USER',
+    `status`      TINYINT      NOT NULL DEFAULT 1 COMMENT '状态：1启用 0禁用',
     `create_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`     TINYINT      NOT NULL DEFAULT 0 COMMENT '逻辑删除：0未删除 1已删除',
@@ -67,13 +68,15 @@ CREATE TABLE `knowledge_base` (
     `slice_size`      INT          NOT NULL DEFAULT 512 COMMENT '切片长度(字符)',
     `slice_overlap`   INT          NOT NULL DEFAULT 64 COMMENT '切片重叠长度',
     `visibility`      VARCHAR(20)  NOT NULL DEFAULT 'PRIVATE' COMMENT '可见性：PRIVATE(仅创建者)/TENANT(租户内可读)；PUBLIC 暂不支持',
+    `kb_type`         VARCHAR(16)  NOT NULL DEFAULT 'USER' COMMENT 'USER=用户库；RESEARCH=教学研究素材库（租户共享，普通列表不可见）',
     `doc_count`       INT          NOT NULL DEFAULT 0 COMMENT '文档数量(冗余)',
     `create_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`         TINYINT      NOT NULL DEFAULT 0 COMMENT '逻辑删除',
     PRIMARY KEY (`id`),
     KEY `idx_tenant` (`tenant_id`, `deleted`),
-    KEY `idx_owner` (`owner_id`, `deleted`)
+    KEY `idx_owner` (`owner_id`, `deleted`),
+    KEY `idx_type` (`tenant_id`, `kb_type`, `deleted`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '知识库表';
 
 -- =====================================================================
@@ -87,6 +90,8 @@ CREATE TABLE `kb_document` (
     `doc_name`    VARCHAR(255) NOT NULL COMMENT '文档名称',
     `doc_type`    VARCHAR(16)  NOT NULL COMMENT '类型：PDF/DOCX/MD/TXT/HTML/URL',
     `object_key`  VARCHAR(255) NOT NULL COMMENT 'MinIO对象Key',
+    `source_url`  VARCHAR(1024) DEFAULT NULL COMMENT '网页来源URL（教学研究素材）',
+    `source_key`  VARCHAR(128) DEFAULT NULL COMMENT '外部来源去重键（教学研究素材）',
     `file_size`   BIGINT       NOT NULL DEFAULT 0 COMMENT '文件大小(字节)',
     `status`      VARCHAR(20)  NOT NULL DEFAULT 'UPLOADED'
                   COMMENT '状态：UPLOADED/PARSING/SLICING/EMBEDDING/INDEXING/COMPLETED/FAILED',
@@ -100,7 +105,8 @@ CREATE TABLE `kb_document` (
     PRIMARY KEY (`id`),
     KEY `idx_kb` (`kb_id`, `deleted`),
     KEY `idx_status` (`status`),
-    KEY `idx_tenant` (`tenant_id`)
+    KEY `idx_tenant` (`tenant_id`),
+    KEY `idx_source_key` (`tenant_id`, `source_key`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '知识库文档表';
 
 -- =====================================================================

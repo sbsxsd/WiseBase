@@ -1,0 +1,22 @@
+# 生产 profile 覆盖（S4#41）：启动加 --spring.profiles.active=prod
+# 收敛开发期信息泄露面：健康明细、SQL 打印、debug 日志
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+management:
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    com.wisebase: info
+
+wisebase:
+  auth:
+    # 默认 JWT 密钥直接拒绝启动（WISEBASE_AUTH_SECRET 必须覆盖）
+    strict-secret: true
+  internal:
+    # 内部检索令牌沿用仓库默认值时拒绝启动（WISEBASE_INTERNAL_TOKEN 必须覆盖）
+    strict: true
