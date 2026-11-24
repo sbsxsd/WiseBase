@@ -6,6 +6,7 @@ import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
 import com.wisebase.common.result.Result;
 import com.wisebase.common.util.JwtUtil;
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +32,13 @@ public class AuthInterceptor implements HandlerInterceptor {
     private static final String HEADER_AUTHORIZATION = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
+    /**
+     * JWT Cookie 名（Q-01）：登录/注册时由 auth 服务以 HttpOnly + SameSite=Lax 签发，
+     * 浏览器主链路凭据存 Cookie 不落 localStorage，XSS 无法窃取外带。
+     * Authorization 头仍然优先（MCP 工具、E2E 脚本等非浏览器调用方继续可用）。
+     */
+    public static final String TOKEN_COOKIE = "wisebase_token";
 
     private final JwtUtil jwtUtil;
 
@@ -93,8 +101,17 @@ public class AuthInterceptor implements HandlerInterceptor {
         if (header != null && header.startsWith(BEARER_PREFIX)) {
             return header.substring(BEARER_PREFIX.length()).trim();
         }
-        // S4#39：不再回退 ?token= URL 参数——JWT 进入访问日志/Referer/代理日志属于信息泄露；
-        // 本项目 SSE 均为 POST + fetch-event-source，可正常携带 Authorization 头，无需该兼容
+        // S4#39：不再回退 ?token= URL 参数——JWT 进入访问日志/Referer/代理日志属于信息泄露
+        // Q-01：浏览器链路回退 HttpOnly Cookie（fetch 同源请求自动携带）
+        Cookie[] cookies = request.getCookies();
+        if (cookies != null) {
+            for (Cookie cookie : cookies) {
+                if (TOKEN_COOKIE.equals(cookie.getName())
+                        && cookie.getValue() != null && !cookie.getValue().isBlank()) {
+                    return cookie.getValue();
+                }
+            }
+        }
         return null;
     }
 

@@ -16,8 +16,12 @@ public class RegisterRequest {
     @Pattern(regexp = "^[a-zA-Z0-9_]+$", message = "用户名只能包含字母、数字和下划线")
     private String username;
 
+    /**
+     * SEC-10：密码策略——最少 10 位（旧用户 6~9 位口令仍可登录，仅约束新注册）；
+     * 72 字节上限由服务端校验（BCrypt 只取前 72 字节，@Size 按字符数无法覆盖中文场景）
+     */
     @NotBlank(message = "密码不能为空")
-    @Size(min = 6, max = 64, message = "密码长度需在 6~64 之间")
+    @Size(min = 10, max = 64, message = "密码长度需在 10~64 之间")
     private String password;
 
     @Size(max = 64, message = "昵称长度不能超过 64")

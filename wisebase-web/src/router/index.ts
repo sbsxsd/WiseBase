@@ -15,6 +15,11 @@ const router = createRouter({
     { path: '/kbs/:kbId', name: 'kb-detail', component: () => import('@/views/KbDetailView.vue') },
     { path: '/chat', name: 'chat', component: () => import('@/views/ChatView.vue') },
     { path: '/debug', name: 'debug', component: () => import('@/views/DebugView.vue') },
+    {
+      path: '/learn/lessons/:id',
+      name: 'learn-lesson',
+      component: () => import('@/views/LearnLessonView.vue')
+    },
     { path: '/:pathMatch(.*)*', redirect: '/kbs' }
   ]
 })
@@ -24,7 +29,9 @@ router.beforeEach((to) => {
   if (to.meta.public) {
     return true
   }
-  if (!auth.token) {
+  // Q-01：token 已改为 HttpOnly Cookie（前端不可读），登录态以本地用户资料为快照，
+  // Cookie 过期时由首个接口的 401 统一兜底跳登录
+  if (!auth.user) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
   return true

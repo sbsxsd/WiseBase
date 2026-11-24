@@ -5,28 +5,19 @@ import type { ApiResult } from './types'
 /**
  * axios 实例：dev 环境由 Vite 代理 /api 到各后端服务，无需 baseURL。
  * 职责：
- * 1. 请求拦截 — 自动附加 Authorization: Bearer {token}
+ * 1. 请求拦截 — Q-01：JWT 走 HttpOnly Cookie 随同源请求自动携带，无需附加头
  * 2. 响应拦截 — 后端约定「业务错误返回 HTTP 200 + body.code≠200」，
  *    在此统一拆包：code=200 时 resolve 完整 body（分页需要顶层 total），
  *    其余弹错误提示并 reject
  * 3. 401 处理 — HTTP 401 或 body code=401 都视为登录过期，
- *    清除本地凭据并跳转登录页
+ *    清除本地用户资料并跳转登录页
  */
 const instance = axios.create({
   timeout: 30000
 })
 
-instance.interceptors.request.use((config) => {
-  const token = localStorage.getItem('wb_token')
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`
-  }
-  return config
-})
-
-/** 清除本地凭据并跳登录页（axios 拦截器与 SSE onopen 共用，保证 401 行为一致） */
+/** 清除本地用户资料并跳登录页（axios 拦截器与 SSE onopen 共用，保证 401 行为一致） */
 export function gotoLogin() {
-  localStorage.removeItem('wb_token')
   localStorage.removeItem('wb_user')
   // 避免在 request.ts 里 import router 造成循环依赖，直接用 location
   if (!window.location.pathname.startsWith('/login')) {

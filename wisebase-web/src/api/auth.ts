@@ -20,3 +20,8 @@ export function register(data: { username: string; password: string; nickname?: 
 export function me() {
   return request.get<LoginUser>('/api/auth/me')
 }
+
+/** 退出登录：服务端清除 HttpOnly Cookie（Q-01） */
+export function logout() {
+  return request.post('/api/auth/logout')
+}

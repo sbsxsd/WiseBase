@@ -1,6 +1,7 @@
 package com.wisebase.kb.slice;
 
 import com.wisebase.common.util.TokenEstimator;
+import com.wisebase.kb.embedding.EmbeddingCacheService;
 import com.wisebase.kb.embedding.EmbeddingService;
 import com.wisebase.kb.enums.SliceStrategyType;
 import lombok.RequiredArgsConstructor;
@@ -39,7 +40,18 @@ public class SemanticSliceStrategy implements SliceStrategy {
     /** 少于该句子数时向量断点无统计意义，直接走递归策略 */
     private static final int MIN_SENTENCES = 4;
 
+    /**
+     * 句子数上限（KB-02）：语义切片要对全文逐句 Embedding，超大规模文档（几千句）
+     * 会造成一次几十倍于常规切片的模型调用，且结果还会被单文档 2000 片上限截断，
+     * 成本与收益不成比例——超限直接降级递归切片。
+     */
+    private static final int MAX_SENTENCES = 500;
+
+    /** 字符数上限：与句子数双保险，防御无标点长文本被切成海量碎片句 */
+    private static final int MAX_CHARS = 300_000;
+
     private final EmbeddingService embeddingService;
+    private final EmbeddingCacheService embeddingCacheService;
     private final RecursiveSliceStrategy fallback;
 
     @Override
@@ -57,6 +69,12 @@ public class SemanticSliceStrategy implements SliceStrategy {
 
         List<String> sentences = splitSentences(normalized);
         if (sentences.size() < MIN_SENTENCES) {
+            return fallback.slice(text, size, overlap);
+        }
+        // KB-02：规模超限降级——避免对超大文档逐句 Embedding（成本失控且结果注定被截断）
+        if (sentences.size() > MAX_SENTENCES || normalized.length() > MAX_CHARS) {
+            log.info("[语义切片] 规模超限（{} 句 / {} 字符，上限 {}/{}），降级递归切片",
+                    sentences.size(), normalized.length(), MAX_SENTENCES, MAX_CHARS);
             return fallback.slice(text, size, overlap);
         }
 
@@ -97,11 +115,34 @@ public class SemanticSliceStrategy implements SliceStrategy {
     }
 
     /**
-     * 句向量断点分组：相邻句余弦相似度 < mean - std 处断开；
-     * 组长度达到目标长度时在句边界强制断开，防止单组超长。
+     * 句向量化（带缓存，KB-02）：按内容 hash 先查缓存，未命中才批量外调 Embedding 并回填。
+     * 重试/同文档重切片时命中缓存零外呼。
      */
+    private List<float[]> embedSentencesCached(List<String> sentences) {
+        List<String> hashes = sentences.stream().map(EmbeddingCacheService::sha256Hex).toList();
+        List<float[]> cached = embeddingCacheService.getCached(hashes);
+        List<Integer> missIdx = new ArrayList<>();
+        for (int i = 0; i < cached.size(); i++) {
+            if (cached.get(i) == null) {
+                missIdx.add(i);
+            }
+        }
+        if (!missIdx.isEmpty()) {
+            List<float[]> fresh = embeddingService.embedAll(missIdx.stream()
+                    .map(sentences::get).toList());
+            for (int j = 0; j < missIdx.size(); j++) {
+                cached.set(missIdx.get(j), fresh.get(j));
+            }
+            embeddingCacheService.putAll(hashes, cached);
+        }
+        return cached;
+    }
+
+    /** 句向量断点分组：相邻句余弦相似度 < mean - std 处断开；组达到目标长度时在句边界强制断开 */
     private List<String> groupBySemanticBoundary(List<String> sentences, int size) {
-        List<float[]> vectors = embeddingService.embedAll(sentences);
+        // KB-02：句向量走 Embedding 缓存（与对账补齐同一套 hash 键），
+        // 重试/重切片时命中缓存零外呼，未命中才批量外调
+        List<float[]> vectors = embedSentencesCached(sentences);
         if (vectors.size() != sentences.size()) {
             throw new IllegalStateException("句向量条数不匹配");
         }

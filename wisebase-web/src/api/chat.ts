@@ -54,8 +54,9 @@ export function createSession(kbId: number) {
   return request.post<ChatSession>('/api/chat/sessions', { kbId })
 }
 
-export function listSessions() {
-  return request.get<ChatSession[]>('/api/chat/sessions')
+/** 会话列表（分页；侧边栏一次取 100 条，超出由后端 total 兜底，S4#44） */
+export function listSessions(pageNum = 1, pageSize = 100) {
+  return request.get<ChatSession[]>('/api/chat/sessions', { params: { pageNum, pageSize } })
 }
 
 export function deleteSession(id: number) {
@@ -96,9 +97,9 @@ export interface AskHandlers {
 export async function askSSE(sessionId: number, question: string, handlers: AskHandlers, signal: AbortSignal) {
   await fetchEventSource(`/api/chat/sessions/${sessionId}/messages`, {
     method: 'POST',
+    // Q-01：JWT 走 HttpOnly Cookie，同源 fetch 自动携带，无需 Authorization 头
     headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${localStorage.getItem('wb_token') || ''}`
+      'Content-Type': 'application/json'
     },
     body: JSON.stringify({ question }),
     signal,

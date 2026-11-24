@@ -70,7 +70,9 @@ export function uploadDoc(kbId: number, file: File) {
   const form = new FormData()
   form.append('file', file)
   return request.post<KbDocument>(`/api/kb/${kbId}/documents`, form, {
-    headers: { 'Content-Type': 'multipart/form-data' }
+    headers: { 'Content-Type': 'multipart/form-data' },
+    // WEB-03：大文件上传独立超时——全局 30s 对 50MB 上传过紧，单独放宽到 3 分钟
+    timeout: 180000
   })
 }
 

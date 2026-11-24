@@ -13,10 +13,13 @@ import com.wisebase.common.result.ErrorCode;
 import com.wisebase.common.util.JwtUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -30,9 +33,19 @@ public class AuthService {
     /** 默认租户 id：单租户模式下所有用户归属此租户（个人版） */
     private static final long DEFAULT_TENANT_ID = 1L;
 
+    /** SEC-10：注册限流——免鉴权接口按 IP 限流，防止无限自建租户刷库 */
+    private static final String REGISTER_LIMIT_KEY = "wisebase:auth:reg:";
+    private static final int REGISTER_LIMIT_PER_HOUR = 10;
+
+    /** SEC-11：登录失败锁定——账号+IP 维度计数，5 次失败锁 15 分钟 */
+    private static final String LOGIN_FAIL_KEY = "wisebase:auth:lf:";
+    private static final int LOGIN_FAIL_LIMIT = 5;
+    private static final Duration LOGIN_LOCK_TTL = Duration.ofMinutes(15);
+
     private final UserMapper userMapper;
     private final TenantMapper tenantMapper;
     private final JwtUtil jwtUtil;
+    private final StringRedisTemplate redisTemplate;
 
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
@@ -40,7 +53,26 @@ public class AuthService {
      * 注册：默认创建/加入租户，密码 BCrypt 加密存储
      */
     @Transactional(rollbackFor = Exception.class)
-    public LoginResponse register(RegisterRequest request) {
+    public LoginResponse register(RegisterRequest request, String clientIp) {
+        // SEC-10：注册限流（Redis 计数，1 小时窗口）；限流器故障时放行并告警，不阻断注册主链路
+        try {
+            String key = REGISTER_LIMIT_KEY + clientIp;
+            Long count = redisTemplate.opsForValue().increment(key);
+            if (count != null && count == 1L) {
+                redisTemplate.expire(key, Duration.ofHours(1));
+            }
+            if (count != null && count > REGISTER_LIMIT_PER_HOUR) {
+                log.warn("[注册限流] ip={} 触发限流（第 {} 次尝试）", clientIp, count);
+                throw new BusinessException(ErrorCode.RATE_LIMIT_EXCEEDED,
+                        "注册过于频繁，请 1 小时后再试");
+            }
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("[注册限流] 限流器不可用，本次放行 ip={}: {}", clientIp, e.getMessage());
+        }
+        validatePassword(request.getPassword());
+
         Long tenantId = resolveTenantId(request.getTenantName());
 
         User exist = userMapper.selectByTenantAndUsername(tenantId, request.getUsername());
@@ -55,6 +87,7 @@ public class AuthService {
         user.setNickname(request.getNickname() == null || request.getNickname().isBlank()
                 ? request.getUsername() : request.getNickname());
         user.setRole("USER");
+        user.setStatus(1);
         userMapper.insert(user);
 
         log.info("[注册成功] userId={}, tenantId={}, username={}", user.getId(), tenantId, user.getUsername());
@@ -64,7 +97,7 @@ public class AuthService {
     /**
      * 登录：校验密码并签发 JWT
      */
-    public LoginResponse login(LoginRequest request) {
+    public LoginResponse login(LoginRequest request, String clientIp) {
         Long tenantId = request.getTenantId() == null ? DEFAULT_TENANT_ID : request.getTenantId();
 
         Tenant tenant = tenantMapper.selectById(tenantId);
@@ -72,14 +105,60 @@ public class AuthService {
             throw new BusinessException(ErrorCode.TENANT_NOT_FOUND);
         }
 
+        // SEC-11：失败锁定检查（账号+IP 维度）；锁定文案不区分"账号不存在/密码错误"，
+        // 不给攻击者额外探测信号；Redis 故障时放行，不影响正常登录
+        String failKey = LOGIN_FAIL_KEY + tenantId + ":" + request.getUsername().trim() + ":" + clientIp;
+        try {
+            String fails = redisTemplate.opsForValue().get(failKey);
+            if (fails != null && Integer.parseInt(fails) >= LOGIN_FAIL_LIMIT) {
+                log.warn("[登录锁定] username={}, ip={} 已锁定（失败 {} 次）",
+                        request.getUsername(), clientIp, fails);
+                throw new BusinessException(ErrorCode.RATE_LIMIT_EXCEEDED,
+                        "登录失败次数过多，请 15 分钟后再试");
+            }
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("[登录锁定] 锁定器不可用，本次放行 ip={}: {}", clientIp, e.getMessage());
+        }
+
         User user = userMapper.selectByTenantAndUsername(tenantId, request.getUsername());
         // 统一返回"用户名或密码错误"，避免暴露账号是否存在
         if (user == null || !passwordEncoder.matches(request.getPassword(), user.getPassword())) {
+            recordLoginFailure(failKey);
             throw new BusinessException(ErrorCode.USERNAME_OR_PASSWORD_ERROR);
+        }
+        // S4#44：密码校验通过后再判禁用，避免给攻击者提供"账号存在但被禁用"的探测信号
+        if (user.getStatus() != null && user.getStatus() != 1) {
+            throw new BusinessException(ErrorCode.USER_DISABLED);
+        }
+        try {
+            redisTemplate.delete(failKey);
+        } catch (Exception ignored) {
+            // 登录成功后的计数清理失败无安全影响（TTL 会自动过期）
         }
 
         log.info("[登录成功] userId={}, tenantId={}, username={}", user.getId(), tenantId, user.getUsername());
         return buildLoginResponse(user);
+    }
+
+    /** SEC-10：密码策略——≥10 位（DTO 校验）且 UTF-8 字节 ≤72（BCrypt 只取前 72 字节，超长会被静默截断） */
+    private void validatePassword(String password) {
+        if (password != null && password.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "密码长度不能超过 72 字节（中文每字占 3 字节）");
+        }
+    }
+
+    /** SEC-11：记录一次登录失败（首次计数设置 TTL，锁定窗口自动解除） */
+    private void recordLoginFailure(String failKey) {
+        try {
+            Long count = redisTemplate.opsForValue().increment(failKey);
+            if (count != null && count == 1L) {
+                redisTemplate.expire(failKey, LOGIN_LOCK_TTL);
+            }
+        } catch (Exception e) {
+            log.warn("[登录锁定] 失败计数写入失败（放行）: {}", e.getMessage());
+        }
     }
 
     /**
@@ -89,6 +168,10 @@ public class AuthService {
         User user = userMapper.selectById(userId);
         if (user == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        // S4#44：已签发 token 的用户被禁用后，/me 立即拒绝，前端按登录失效处理
+        if (user.getStatus() != null && user.getStatus() != 1) {
+            throw new BusinessException(ErrorCode.USER_DISABLED);
         }
         user.setPassword(null);
         return user;

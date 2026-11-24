@@ -2,6 +2,13 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- Q-01 全站 CSP：脚本仅允许同源（SPA 无内联脚本需求）；style 需 'unsafe-inline'
+         （Element Plus 运行时注入 style 标签）；connect 额外放行 localhost ws（dev HMR）；
+         与 HttpOnly Cookie 配套，把 XSS 的影响面压到"页面内一次请求"级别 -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>WiseBase · AI 知识库</title>
   </head>
