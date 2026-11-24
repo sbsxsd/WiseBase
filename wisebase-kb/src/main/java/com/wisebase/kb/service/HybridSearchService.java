@@ -1,5 +1,6 @@
 package com.wisebase.kb.service;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.wisebase.common.context.UserContext;
 import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
@@ -57,7 +58,10 @@ public class HybridSearchService {
     /** RRF 常数：平滑排名差距，避免单路头部结果独大 */
     private static final double RRF_K = 60.0;
 
-    /** 单路召回等待上限（毫秒）：超过视为该路失败并降级，避免下游挂起拖死检索请求 */
+    /**
+     * 双路召回共享的总预算（毫秒）：两路按同一截止时间等待，最坏耗时 = 预算而非 2×预算（KB-06）。
+     * 超过视为该路失败并降级，避免下游挂起拖死检索请求。
+     */
     private static final long RECALL_TIMEOUT_MS = 8000L;
 
     /** 召回线程命名序号（仅用于日志可读性） */
@@ -83,10 +87,26 @@ public class HybridSearchService {
     private final RerankProperties rerankProperties;
 
     public List<SearchHitVO> search(SearchRequest request) {
-        Long kbId = request.getKbId();
         Long tenantId = currentTenantId();
-        // 检索属读操作：PRIVATE 库仅创建者可检索，TENANT 共享库租户内均可检索
-        knowledgeBaseService.requireReadable(kbId);
+        // 检索属读操作：PRIVATE 库仅创建者可检索，TENANT 共享库租户内均可检索；研究库对用户侧不可见
+        knowledgeBaseService.requireReadable(request.getKbId());
+        return doSearch(request, tenantId);
+    }
+
+    /**
+     * 内部检索：供教学服务等内部调用方使用（MQ 线程无 UserContext）。
+     * 允许 RESEARCH 研究素材库；USER 库仍按 owner/TENANT 可见性校验。
+     */
+    public List<SearchHitVO> searchInternal(Long tenantId, Long userId, SearchRequest request) {
+        if (tenantId == null || userId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        knowledgeBaseService.requireReadableForUser(request.getKbId(), tenantId, userId);
+        return doSearch(request, tenantId);
+    }
+
+    private List<SearchHitVO> doSearch(SearchRequest request, Long tenantId) {
+        Long kbId = request.getKbId();
         int topK = request.topK();
         boolean rerankOn = rerankProperties.isEnabled();
         // 精排开启时召回量扩大到 recall-size，融合后整体送排；关闭时保持原状直取 topK
@@ -100,8 +120,11 @@ public class HybridSearchService {
         CompletableFuture<List<EsRepository.EsHit>> esFuture = CompletableFuture.supplyAsync(
                 () -> esRepository.search(kbId, tenantId, request.getQuery(), recallSize), RECALL_EXECUTOR);
 
-        Recall<List<MilvusRepository.VectorHit>> vectorRecall = await(vectorFuture);
-        Recall<List<EsRepository.EsHit>> esRecall = await(esFuture);
+        // KB-06：两路共享同一截止时间——原实现先后各自 await 8s，最坏 16s；
+        // 现在第一路消耗的等待时间会压缩第二路的剩余预算，总耗时收敛到 RECALL_TIMEOUT_MS
+        long deadline = System.currentTimeMillis() + RECALL_TIMEOUT_MS;
+        Recall<List<MilvusRepository.VectorHit>> vectorRecall = await(vectorFuture, deadline);
+        Recall<List<EsRepository.EsHit>> esRecall = await(esFuture, deadline);
         if (vectorRecall.hits() == null && esRecall.hits() == null) {
             log.error("[混合检索] 双路召回均失败 kbId={}, 向量路={}, 关键词路={}",
                     kbId, brief(vectorRecall.error()), brief(esRecall.error()));
@@ -143,13 +166,22 @@ public class HybridSearchService {
                 .map(Map.Entry::getKey)
                 .toList();
 
-        // 回表补全切片内容与文档名；索引存在但库里已删的切片跳过（清理竞态兜底）
-        Map<Long, KbChunk> chunkMap = chunkMapper.selectBatchIds(fusedChunkIds).stream()
+        // 回表补全切片内容与文档名；索引存在但库里已删的切片跳过（清理竞态兜底）。
+        // S4#40：回表 SQL 二次带 tenant_id/kb_id 条件，不单纯依赖召回侧过滤——
+        // 索引脏数据或跨租户写入的向量即使被召回，也不会在这里被返回。
+        Map<Long, KbChunk> chunkMap = chunkMapper.selectList(Wrappers.<KbChunk>lambdaQuery()
+                        .in(KbChunk::getId, fusedChunkIds)
+                        .eq(KbChunk::getKbId, kbId)
+                        .eq(KbChunk::getTenantId, tenantId))
+                .stream()
                 .collect(Collectors.toMap(KbChunk::getId, Function.identity()));
         Set<Long> docIds = chunkMap.values().stream()
                 .map(KbChunk::getDocId).collect(Collectors.toSet());
         Map<Long, KbDocument> docMap = docIds.isEmpty() ? Map.of()
-                : documentMapper.selectBatchIds(docIds).stream()
+                : documentMapper.selectList(Wrappers.<KbDocument>lambdaQuery()
+                                .in(KbDocument::getId, docIds)
+                                .eq(KbDocument::getTenantId, tenantId))
+                        .stream()
                         .collect(Collectors.toMap(KbDocument::getId, Function.identity()));
 
         // 精排：对融合候选重排；失败降级 RRF 顺序（rerankScore 置空）
@@ -198,10 +230,11 @@ public class HybridSearchService {
     private record Recall<T>(T hits, Throwable error) {
     }
 
-    /** 等待单路召回，失败或超时都不抛出，交由调用方决定降级策略 */
-    private <T> Recall<T> await(CompletableFuture<T> future) {
+    /** 等待单路召回到统一截止时间，失败或超时都不抛出，交由调用方决定降级策略 */
+    private <T> Recall<T> await(CompletableFuture<T> future, long deadline) {
+        long remaining = Math.max(1, deadline - System.currentTimeMillis());
         try {
-            return new Recall<>(future.get(RECALL_TIMEOUT_MS, TimeUnit.MILLISECONDS), null);
+            return new Recall<>(future.get(remaining, TimeUnit.MILLISECONDS), null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             future.cancel(true);
@@ -212,7 +245,7 @@ public class HybridSearchService {
             // #28 超时后必须 cancel，否则底层任务继续占用召回线程，
             // 下游持续慢时任务堆积会占满线程池、级联阻塞后续所有检索请求
             future.cancel(true);
-            return new Recall<>(null, new TimeoutException("单路召回超时 " + RECALL_TIMEOUT_MS + "ms"));
+            return new Recall<>(null, new TimeoutException("召回超时（总预算 " + RECALL_TIMEOUT_MS + "ms）"));
         }
     }
 
