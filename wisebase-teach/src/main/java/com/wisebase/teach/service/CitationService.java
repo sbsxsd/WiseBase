@@ -175,7 +175,8 @@ public class CitationService {
         }
     }
 
-    private Set<Integer> parseCitationIndices(String content) {
+    /** package-private 以便单元测试直接覆盖解析规则 */
+    Set<Integer> parseCitationIndices(String content) {
         Set<Integer> indices = new LinkedHashSet<>();
         if (content == null) {
             return indices;

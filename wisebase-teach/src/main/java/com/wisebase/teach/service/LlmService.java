@@ -78,8 +78,9 @@ public class LlmService {
      * 仅连接/超时/网关类瞬时错误值得重试；参数、鉴权类错误重试同样失败，直接放弃。
      * Spring AI 1.0 内部自带 RetryTemplate（429/5xx 最多重试 10 次），其重试耗尽抛出的
      * RetryExhaustedException 不再进入外层重试，避免最坏 2×10 次调用。
+     * package-private 以便单元测试。
      */
-    private boolean transientError(Exception e) {
+    boolean transientError(Exception e) {
         String text = (e.getClass().getSimpleName() + " " + e.getMessage()).toLowerCase();
         if (text.contains("retry") || text.contains("nontransient")) {
             return false;

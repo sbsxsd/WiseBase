@@ -215,8 +215,8 @@ public class SectionGenerationService {
         return sb.toString();
     }
 
-    /** SEC-07：中和不可信内容中的边界标记与提示词结构，防止伪造资料边界逃逸引用区 */
-    private String sanitizeUntrusted(String text) {
+    /** SEC-07：中和不可信内容中的边界标记与提示词结构，防止伪造资料边界逃逸引用区。package-private 以便单元测试 */
+    String sanitizeUntrusted(String text) {
         if (text == null) {
             return "";
         }
@@ -226,8 +226,8 @@ public class SectionGenerationService {
                 .replace("【写作要求】", "「写作要求」");
     }
 
-    /** SEC-07：清除未落库的悬空 [Sn] 引用标记（白名单外序号或超出资料范围的编号） */
-    private String stripUnresolvedCitations(String content, List<CitationVO> citations) {
+    /** SEC-07：清除未落库的悬空 [Sn] 引用标记（白名单外序号或超出资料范围的编号）。package-private 以便单元测试 */
+    String stripUnresolvedCitations(String content, List<CitationVO> citations) {
         if (content == null || content.isEmpty()) {
             return content;
         }

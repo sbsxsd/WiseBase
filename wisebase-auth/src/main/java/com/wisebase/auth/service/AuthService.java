@@ -142,8 +142,8 @@ public class AuthService {
         return buildLoginResponse(user);
     }
 
-    /** SEC-10：密码策略——≥10 位（DTO 校验）且 UTF-8 字节 ≤72（BCrypt 只取前 72 字节，超长会被静默截断） */
-    private void validatePassword(String password) {
+    /** SEC-10：密码策略——>=10 位（DTO 校验）且 UTF-8 字节 <=72（BCrypt 只取前 72 字节，超长会被静默截断）。package-private 以便单元测试 */
+    void validatePassword(String password) {
         if (password != null && password.getBytes(StandardCharsets.UTF_8).length > 72) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "密码长度不能超过 72 字节（中文每字占 3 字节）");
         }
