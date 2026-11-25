@@ -34,3 +34,8 @@ dist/
 # 系统
 .DS_Store
 Thumbs.db
+
+# 本地临时测试产物（不作为仓库夹具）
+testdata/acceptance.ps1
+testdata/切片测试.*
+testdata/空文件.txt
