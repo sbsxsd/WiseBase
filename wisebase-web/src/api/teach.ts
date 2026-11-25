@@ -39,6 +39,10 @@ export interface TeachOutlineSection {
   title: string
   objective?: string
   sectionType?: string
+  /** 后端大纲 planner 返回的知识点，保存时原样回传 */
+  points?: string[] | null
+  needResearch?: boolean | null
+  estWords?: number | null
 }
 
 export interface TeachLesson {
@@ -73,4 +77,161 @@ export function getLessonSections(id: number, version?: number) {
 
 export function reportProgress(id: number, body: { progress: number; completed?: boolean }) {
   return request.put<void>(`/api/teach/lessons/${id}/progress`, body)
+}
+
+// ============ 文档意图建议 ============
+
+export interface IntentAction {
+  key: 'EXPLAIN' | 'MATERIAL' | 'ARCHIVE' | string
+  label: string
+}
+
+export interface IntentSuggest {
+  docId?: number | null
+  contentType?: string | null
+  confidence?: number | null
+  actions: IntentAction[]
+  question?: string | null
+}
+
+export function suggestIntent(body: { docIds?: number[]; content?: string }) {
+  return request.post<IntentSuggest>('/api/teach/intents/suggest', body)
+}
+
+// ============ 学习目标与澄清 ============
+
+export interface ClarifyOption {
+  label: string
+  value: string
+}
+
+export interface ClarifyQuestion {
+  key: string
+  question: string
+  options?: ClarifyOption[]
+  allowSkip?: boolean
+}
+
+export type GoalStatus = 'DRAFT' | 'READY' | 'CONFIRMED' | 'ARCHIVED'
+
+export interface TeachGoal {
+  id: number
+  title: string
+  topic?: string | null
+  subject?: string | null
+  goalType: 'DOC_TO_LESSON' | 'TOPIC_TO_PATH' | 'CONTENT_TO_EXPLAIN' | string
+  status: GoalStatus
+  clarityScore: number
+  learnerLevel?: string | null
+  purpose?: string | null
+  timeBudget?: string | null
+  ready: boolean
+  assumption?: string | null
+  questions: ClarifyQuestion[]
+  kbIds?: number[] | null
+  docIds?: number[] | null
+}
+
+export interface CreateGoalRequest {
+  title: string
+  topic?: string
+  subject?: string
+  goalType?: string
+  kbIds?: number[]
+  docIds?: number[]
+}
+
+export function createGoal(body: CreateGoalRequest) {
+  return request.post<TeachGoal>('/api/teach/goals', body)
+}
+
+export function getGoal(id: number) {
+  return request.get<TeachGoal>(`/api/teach/goals/${id}`)
+}
+
+/** 回答澄清问题：answers 为 key → value，content 为自由补充（可选） */
+export function answerGoal(id: number, body: { content?: string; answers?: Record<string, string> }) {
+  return request.post<TeachGoal>(`/api/teach/goals/${id}/messages`, body)
+}
+
+export function confirmGoal(id: number) {
+  return request.post<void>(`/api/teach/goals/${id}/confirm`)
+}
+
+// ============ 讲解文档生成流水线 ============
+
+export interface CreateLessonRequest {
+  goalId: number
+  planItemId?: number
+  kbIds?: number[]
+  docIds?: number[]
+  title?: string
+  outputLanguage?: string
+}
+
+export function createLesson(body: CreateLessonRequest) {
+  return request.post<TeachLesson>('/api/teach/lessons', body)
+}
+
+/** 生成大纲：返回 jobId，随后轮询任务进度，文档状态会变为 OUTLINE_READY */
+export function generateOutline(id: number) {
+  return request.post<{ jobId: number }>(`/api/teach/lessons/${id}/outline`)
+}
+
+export function saveOutline(id: number, sections: TeachOutlineSection[]) {
+  return request.put<TeachLesson>(`/api/teach/lessons/${id}/outline`, { sections })
+}
+
+export function confirmOutline(id: number) {
+  return request.post<void>(`/api/teach/lessons/${id}/confirm`)
+}
+
+/** 确认大纲后启动全文生成，返回 jobId */
+export function generateLesson(id: number, body: { tokenBudget?: number } = {}) {
+  return request.post<{ jobId: number }>(`/api/teach/lessons/${id}/generate`, body)
+}
+
+/** 单章重生成（版本 +1），返回 jobId */
+export function regenerateSection(id: number, seq: number) {
+  return request.post<{ jobId: number }>(`/api/teach/lessons/${id}/sections/${seq}/regenerate`)
+}
+
+export function deleteLesson(id: number) {
+  return request.delete<void>(`/api/teach/lessons/${id}`)
+}
+
+// ============ 生成任务 ============
+
+export interface TeachJobStep {
+  seq: number
+  type: string
+  refId?: number | null
+  title?: string | null
+  status: string
+  costMs?: number | null
+  tokenUsed?: number | null
+  error?: string | null
+}
+
+export interface TeachJob {
+  jobId: number
+  jobType: string
+  status: string
+  phase?: string | null
+  progress: number
+  totalSteps: number
+  doneSteps: number
+  failedSteps: number
+  tokenUsed?: number | null
+  tokenBudget?: number | null
+  error?: string | null
+  steps?: TeachJobStep[]
+}
+
+export function getJob(id: number) {
+  return request.get<TeachJob>(`/api/teach/jobs/${id}`)
+}
+
+export function retryJob(id: number) {
+  return request.post<void>(`/api/teach/jobs/${id}/retry`)
 }

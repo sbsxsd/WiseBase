@@ -15,10 +15,31 @@ const router = createRouter({
     { path: '/kbs/:kbId', name: 'kb-detail', component: () => import('@/views/KbDetailView.vue') },
     { path: '/chat', name: 'chat', component: () => import('@/views/ChatView.vue') },
     { path: '/debug', name: 'debug', component: () => import('@/views/DebugView.vue') },
+    { path: '/learn', redirect: '/learn/new' },
+    {
+      path: '/learn/new',
+      name: 'learn-new',
+      component: () => import('@/views/LearnWizardView.vue')
+    },
+    {
+      path: '/learn/goals/:id',
+      name: 'learn-goal',
+      component: () => import('@/views/GoalDetailView.vue')
+    },
+    {
+      path: '/learn/lessons/:id/outline',
+      name: 'learn-lesson-outline',
+      component: () => import('@/views/LessonOutlineView.vue')
+    },
     {
       path: '/learn/lessons/:id',
       name: 'learn-lesson',
       component: () => import('@/views/LearnLessonView.vue')
+    },
+    {
+      path: '/learn/jobs/:id',
+      name: 'learn-job',
+      component: () => import('@/views/JobProgressView.vue')
     },
     { path: '/:pathMatch(.*)*', redirect: '/kbs' }
   ]

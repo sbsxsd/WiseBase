@@ -12,6 +12,7 @@ const activeMenu = computed(() => {
   if (route.path.startsWith('/kbs')) return '/kbs'
   if (route.path.startsWith('/chat')) return '/chat'
   if (route.path.startsWith('/debug')) return '/debug'
+  if (route.path.startsWith('/learn')) return '/learn'
   return route.path
 })
 
@@ -31,6 +32,7 @@ function logout() {
       <div class="brand" @click="router.push('/kbs')">WiseBase</div>
       <el-menu mode="horizontal" :default-active="activeMenu" class="nav-menu" :ellipsis="false" @select="onMenuSelect">
         <el-menu-item index="/kbs">知识库</el-menu-item>
+        <el-menu-item index="/learn">生成讲解</el-menu-item>
         <el-menu-item index="/chat">智能问答</el-menu-item>
         <el-menu-item index="/debug">检索调试</el-menu-item>
       </el-menu>

@@ -2,12 +2,14 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Back, RefreshRight, Delete, View } from '@element-plus/icons-vue'
+import { Back, RefreshRight, Delete, View, Reading } from '@element-plus/icons-vue'
 import DocUploader from '@/components/DocUploader.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { useKbStore } from '@/stores/kb'
 import { deleteDoc, listChunks, retryDoc } from '@/api/kb'
+import { suggestIntent } from '@/api/teach'
 import type { Chunk, KbDocument } from '@/api/kb'
+import type { IntentSuggest } from '@/api/teach'
 
 /**
  * 知识库详情 = W5 异步管道的可视化阵地：
@@ -28,6 +30,40 @@ const chunkVisible = ref(false)
 const chunkLoading = ref(false)
 const chunkDoc = ref<KbDocument | null>(null)
 const chunks = ref<Chunk[]>([])
+
+// 文档意图建议：识别内容类型后给出「生成讲解 / 作为素材 / 仅存档」三种动作
+const intentVisible = ref(false)
+const intentLoading = ref(false)
+const intent = ref<IntentSuggest | null>(null)
+const intentDoc = ref<KbDocument | null>(null)
+
+async function onExplain(doc: KbDocument) {
+  intentDoc.value = doc
+  intent.value = null
+  intentVisible.value = true
+  intentLoading.value = true
+  try {
+    const body = await suggestIntent({ docIds: [doc.id] })
+    intent.value = body.data
+  } finally {
+    intentLoading.value = false
+  }
+}
+
+function onIntentAction(key: string) {
+  if (key === 'ARCHIVE') {
+    ElMessage.success('已保留存档，不生成讲解')
+    intentVisible.value = false
+    return
+  }
+  if (!intentDoc.value) return
+  const doc = intentDoc.value
+  intentVisible.value = false
+  router.push({
+    path: '/learn/new',
+    query: { kbId: String(kbId.value), docId: String(doc.id), docName: doc.docName }
+  })
+}
 
 async function refresh(startPolling = false) {
   await store.fetchDocs(kbId.value, { keyword: docsQuery.keyword || undefined })
@@ -155,8 +191,9 @@ onUnmounted(() => {
         </el-table-column>
         <el-table-column prop="chunkCount" label="切片数" width="90" />
         <el-table-column prop="createTime" label="上传时间" width="170" />
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="300" fixed="right">
           <template #default="{ row }">
+            <el-button v-if="row.status === 'COMPLETED'" link type="primary" :icon="Reading" @click="onExplain(row)">生成讲解</el-button>
             <el-button v-if="row.status === 'COMPLETED'" link type="primary" :icon="View" @click="showChunks(row)">切片</el-button>
             <el-button v-if="row.status === 'FAILED'" link type="warning" :icon="RefreshRight" @click="onRetry(row)">重试</el-button>
             <el-button link type="danger" :icon="Delete" @click="onDelete(row)">删除</el-button>
@@ -178,6 +215,34 @@ onUnmounted(() => {
           </template>
           <pre class="chunk-content">{{ c.content }}</pre>
         </el-card>
+      </div>
+    </el-dialog>
+
+    <el-dialog v-model="intentVisible" title="生成讲解建议" width="540px">
+      <div v-loading="intentLoading" class="intent-body">
+        <template v-if="intent">
+          <el-alert type="info" :closable="false" show-icon :title="intent.question || '是否基于该文档生成讲解？'">
+            <template #default>
+              <div class="intent-meta">
+                <el-tag size="small" effect="plain">识别类型：{{ intent.contentType || '未知' }}</el-tag>
+                <el-tag v-if="intent.confidence !== null && intent.confidence !== undefined" size="small" type="info" effect="plain">
+                  置信度 {{ Math.round((intent.confidence || 0) * 100) }}%
+                </el-tag>
+              </div>
+            </template>
+          </el-alert>
+          <div class="intent-actions">
+            <el-button
+              v-for="action in intent.actions"
+              :key="action.key"
+              :type="action.key === 'EXPLAIN' ? 'primary' : 'default'"
+              @click="onIntentAction(action.key)"
+            >
+              {{ action.label }}
+            </el-button>
+          </div>
+          <p class="intent-doc">文档：{{ intentDoc?.docName }}</p>
+        </template>
       </div>
     </el-dialog>
   </div>
@@ -232,5 +297,25 @@ onUnmounted(() => {
   font-size: 13px;
   line-height: 1.7;
   font-family: inherit;
+}
+.intent-body {
+  min-height: 80px;
+}
+.intent-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.intent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+.intent-doc {
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

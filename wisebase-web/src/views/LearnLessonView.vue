@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
-import { getLesson } from '@/api/teach'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { getLesson, regenerateSection } from '@/api/teach'
 import type { TeachCitation, TeachLesson, TeachSection } from '@/api/teach'
 import CitationPopover from '@/components/CitationPopover.vue'
 import TeachSourcePanel from '@/components/TeachSourcePanel.vue'
@@ -14,6 +15,7 @@ import TeachSourcePanel from '@/components/TeachSourcePanel.vue'
  * - 点击来源面板 → 滚动到首次引用该来源的章节并闪烁角标
  */
 const route = useRoute()
+const router = useRouter()
 const lessonId = Number(route.params.id)
 
 const lesson = ref<TeachLesson | null>(null)
@@ -60,6 +62,34 @@ const needPoll = computed(() => {
   if (PENDING_STATUS.has(lesson.value.status)) return true
   return sections.value.some((s) => s.status !== 'DONE' && s.status !== 'FAILED')
 })
+
+/** 生成正文之前的阶段：阅读页只做引导，不展示空章节 */
+const PRE_GEN_STATUS = new Set(['DRAFT', 'PLANNING', 'OUTLINE_READY', 'CONFIRMED'])
+const needOutline = computed(() => (lesson.value ? PRE_GEN_STATUS.has(lesson.value.status) : false))
+const canRegenerate = computed(() =>
+  lesson.value ? ['DONE', 'PARTIAL', 'FAILED'].includes(lesson.value.status) : false
+)
+const regeneratingSeq = ref<number | null>(null)
+
+async function onRegenerate(seq: number, title: string) {
+  const ok = await ElMessageBox.confirm(
+    `确定重新生成「${title}」？将创建新版本并重新检索生成该章，其余章节保留。`,
+    '单章重生成',
+    { type: 'warning', confirmButtonText: '重新生成', cancelButtonText: '取消' }
+  ).catch(() => false)
+  if (!ok) return
+  regeneratingSeq.value = seq
+  try {
+    const body = await regenerateSection(lessonId, seq)
+    ElMessage.success('已提交单章重生成任务')
+    router.push({
+      path: `/learn/jobs/${body.data.jobId}`,
+      query: { lessonId: String(lessonId), next: 'reader' }
+    })
+  } finally {
+    regeneratingSeq.value = null
+  }
+}
 
 async function load(showLoading = false) {
   if (disposed) return
@@ -247,7 +277,49 @@ onBeforeUnmount(() => {
         </div>
 
         <el-alert
-          v-if="lesson && lesson.status !== 'DONE'"
+          v-if="lesson && needOutline"
+          class="progress-alert"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="讲解文档尚未生成正文"
+        >
+          <template #default>
+            <div class="pre-gen">
+              <span>请先完成大纲确认并启动生成。</span>
+              <el-button size="small" type="primary" @click="router.push(`/learn/lessons/${lessonId}/outline`)">
+                前往大纲页
+              </el-button>
+            </div>
+          </template>
+        </el-alert>
+        <el-alert
+          v-else-if="lesson && lesson.status === 'PARTIAL'"
+          class="progress-alert"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="部分章节生成失败，可在对应章节点击「重新生成本章」"
+        />
+        <el-alert
+          v-else-if="lesson && lesson.status === 'FAILED'"
+          class="progress-alert"
+          type="error"
+          :closable="false"
+          show-icon
+          title="文档生成失败"
+        >
+          <template #default>
+            <div class="pre-gen">
+              <span>可对失败章节单独重试，或前往大纲页重新生成。</span>
+              <el-button size="small" type="primary" @click="router.push(`/learn/lessons/${lessonId}/outline`)">
+                前往大纲页
+              </el-button>
+            </div>
+          </template>
+        </el-alert>
+        <el-alert
+          v-else-if="lesson && lesson.status !== 'DONE'"
           class="progress-alert"
           type="info"
           :closable="false"
@@ -269,7 +341,19 @@ onBeforeUnmount(() => {
             :data-seq="s.seq"
             class="section-block"
           >
-            <h2 class="section-title">{{ s.title }}</h2>
+            <div class="section-head">
+              <h2 class="section-title">{{ s.title }}</h2>
+              <el-button
+                v-if="canRegenerate"
+                link
+                type="warning"
+                size="small"
+                :loading="regeneratingSeq === s.seq"
+                @click="onRegenerate(s.seq, s.title)"
+              >
+                重新生成本章
+              </el-button>
+            </div>
             <div v-if="s.status === 'DONE'" class="md-content" v-html="s.contentHtml" />
             <div v-else class="section-pending">
               {{ s.status === 'FAILED' ? `本章生成失败：${s.error || '未知错误'}` : '本章生成中…' }}
@@ -410,6 +494,13 @@ onBeforeUnmount(() => {
 .progress-alert {
   margin-top: 16px;
 }
+.pre-gen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
 .doc-body {
   margin-top: 8px;
 }
@@ -417,11 +508,18 @@ onBeforeUnmount(() => {
   margin-top: 26px;
   scroll-margin-top: 16px;
 }
-.section-title {
-  font-size: 20px;
-  margin: 0 0 10px;
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.section-title {
+  font-size: 20px;
+  margin: 0;
   color: var(--el-text-color-primary);
 }
 .section-pending {
