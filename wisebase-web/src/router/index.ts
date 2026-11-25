@@ -15,7 +15,7 @@ const router = createRouter({
     { path: '/kbs/:kbId', name: 'kb-detail', component: () => import('@/views/KbDetailView.vue') },
     { path: '/chat', name: 'chat', component: () => import('@/views/ChatView.vue') },
     { path: '/debug', name: 'debug', component: () => import('@/views/DebugView.vue') },
-    { path: '/learn', redirect: '/learn/new' },
+    { path: '/learn', name: 'learn-home', component: () => import('@/views/LearnHomeView.vue') },
     {
       path: '/learn/new',
       name: 'learn-new',

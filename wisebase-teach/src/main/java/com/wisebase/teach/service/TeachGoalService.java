@@ -1,11 +1,16 @@
 package com.wisebase.teach.service;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wisebase.common.context.UserContext;
 import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
+import com.wisebase.common.result.PageQuery;
+import com.wisebase.common.result.PageResult;
 import com.wisebase.teach.dto.ClarifyQuestion;
 import com.wisebase.teach.dto.CreateGoalRequest;
+import com.wisebase.teach.dto.GoalListItemVO;
 import com.wisebase.teach.dto.GoalMessageRequest;
 import com.wisebase.teach.dto.GoalVO;
 import com.wisebase.teach.entity.TeachGoal;
@@ -83,6 +88,18 @@ public class TeachGoalService {
         saveUserMessage(goal, request);
         saveAssistantMessage(goal, questions, clarificationService.assumption(goal));
         return toVO(goal, questions);
+    }
+
+    /** 我的学习目标列表（按更新时间倒序分页） */
+    public PageResult<GoalListItemVO> list(PageQuery query) {
+        Page<TeachGoal> page = Page.of(query.getPageNum(), query.getPageSize());
+        IPage<TeachGoal> result = goalMapper.selectPage(page,
+                Wrappers.<TeachGoal>lambdaQuery()
+                        .eq(TeachGoal::getTenantId, tenantId())
+                        .eq(TeachGoal::getUserId, userId())
+                        .orderByDesc(TeachGoal::getUpdateTime));
+        return PageResult.of(result.getRecords().stream().map(GoalListItemVO::from).toList(),
+                result.getTotal(), result.getCurrent(), result.getSize());
     }
 
     public GoalVO detail(Long goalId) {

@@ -1,12 +1,17 @@
 package com.wisebase.teach.service;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wisebase.common.context.UserContext;
 import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
+import com.wisebase.common.result.PageQuery;
+import com.wisebase.common.result.PageResult;
 import com.wisebase.teach.dto.CreateLessonRequest;
 import com.wisebase.teach.dto.CitationVO;
 import com.wisebase.teach.dto.GenerateLessonRequest;
+import com.wisebase.teach.dto.LessonListItemVO;
 import com.wisebase.teach.dto.LessonVO;
 import com.wisebase.teach.dto.OutlineSaveRequest;
 import com.wisebase.teach.dto.OutlineSection;
@@ -240,6 +245,18 @@ public class TeachLessonService {
                 .build();
         publishAfterCommit(() -> mqPublisher.publishPlan(lessonMessage));
         return job.getId();
+    }
+
+    /** 我的讲解文档列表（按更新时间倒序分页） */
+    public PageResult<LessonListItemVO> list(PageQuery query) {
+        Page<TeachLesson> page = Page.of(query.getPageNum(), query.getPageSize());
+        IPage<TeachLesson> result = lessonMapper.selectPage(page,
+                Wrappers.<TeachLesson>lambdaQuery()
+                        .eq(TeachLesson::getTenantId, tenantId())
+                        .eq(TeachLesson::getUserId, userId())
+                        .orderByDesc(TeachLesson::getUpdateTime));
+        return PageResult.of(result.getRecords().stream().map(LessonListItemVO::from).toList(),
+                result.getTotal(), result.getCurrent(), result.getSize());
     }
 
     public LessonVO detail(Long lessonId) {

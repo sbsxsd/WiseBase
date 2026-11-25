@@ -1,7 +1,10 @@
 package com.wisebase.teach.controller;
 
+import com.wisebase.common.result.PageQuery;
+import com.wisebase.common.result.PageResult;
 import com.wisebase.common.result.Result;
 import com.wisebase.teach.dto.CreateGoalRequest;
+import com.wisebase.teach.dto.GoalListItemVO;
 import com.wisebase.teach.dto.GoalMessageRequest;
 import com.wisebase.teach.dto.GoalVO;
 import com.wisebase.teach.service.TeachGoalService;
@@ -26,6 +29,12 @@ public class TeachGoalController {
     @PostMapping
     public Result<GoalVO> create(@Valid @RequestBody CreateGoalRequest request) {
         return Result.success("创建成功", goalService.create(request));
+    }
+
+    /** 我的学习目标列表（分页，按更新时间倒序） */
+    @GetMapping
+    public PageResult<GoalListItemVO> list(@Valid PageQuery query) {
+        return goalService.list(query);
     }
 
     @GetMapping("/{id}")

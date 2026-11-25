@@ -1,4 +1,5 @@
 import request from './request'
+import type { PageQuery } from './types'
 
 /** 章节引用（与后端 CitationVO 对齐）：index 对应正文中的 [S1] */
 export interface TeachCitation {
@@ -69,6 +70,29 @@ export interface TeachLesson {
 
 export function getLesson(id: number) {
   return request.get<TeachLesson>(`/api/teach/lessons/${id}`)
+}
+
+/** 学习中心：讲解文档列表条目（不含大纲与章节正文） */
+export interface TeachLessonListItem {
+  id: number
+  goalId: number
+  title: string
+  subtitle?: string | null
+  status: string
+  version: number
+  sectionCount: number
+  doneSectionCount: number
+  wordCount?: number | null
+  qualityScore?: number | null
+  learnStatus?: string | null
+  readProgress?: number | null
+  lastReadAt?: string | null
+  updateTime: string
+}
+
+/** 当前用户的讲解文档列表（按更新时间倒序分页） */
+export function listLessons(params?: PageQuery) {
+  return request.get<TeachLessonListItem[]>('/api/teach/lessons', { params })
 }
 
 export function getLessonSections(id: number, version?: number) {
@@ -147,6 +171,26 @@ export function createGoal(body: CreateGoalRequest) {
 
 export function getGoal(id: number) {
   return request.get<TeachGoal>(`/api/teach/goals/${id}`)
+}
+
+/** 学习中心：学习目标列表条目（不含澄清问题） */
+export interface TeachGoalListItem {
+  id: number
+  title: string
+  topic?: string | null
+  subject?: string | null
+  goalType: string
+  status: GoalStatus
+  clarityScore: number
+  learnerLevel?: string | null
+  purpose?: string | null
+  createTime: string
+  updateTime: string
+}
+
+/** 当前用户的学习目标列表（按更新时间倒序分页） */
+export function listGoals(params?: PageQuery) {
+  return request.get<TeachGoalListItem[]>('/api/teach/goals', { params })
 }
 
 /** 回答澄清问题：answers 为 key → value，content 为自由补充（可选） */

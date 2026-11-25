@@ -1,8 +1,11 @@
 package com.wisebase.teach.controller;
 
+import com.wisebase.common.result.PageQuery;
+import com.wisebase.common.result.PageResult;
 import com.wisebase.common.result.Result;
 import com.wisebase.teach.dto.CreateLessonRequest;
 import com.wisebase.teach.dto.GenerateLessonRequest;
+import com.wisebase.teach.dto.LessonListItemVO;
 import com.wisebase.teach.dto.LessonVO;
 import com.wisebase.teach.dto.OutlineSaveRequest;
 import com.wisebase.teach.dto.ProgressRequest;
@@ -65,6 +68,12 @@ public class TeachLessonController {
                                                 @RequestBody(required = false) GenerateLessonRequest request) {
         GenerateLessonRequest req = request == null ? new GenerateLessonRequest() : request;
         return Result.success("已提交", Map.of("jobId", lessonService.generate(id, req)));
+    }
+
+    /** 我的讲解文档列表（分页，按更新时间倒序） */
+    @GetMapping
+    public PageResult<LessonListItemVO> list(@Valid PageQuery query) {
+        return lessonService.list(query);
     }
 
     @GetMapping("/{id}")
