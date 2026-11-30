@@ -192,15 +192,15 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .job-page {
-  max-width: 860px;
+  max-width: 880px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 24px 20px 32px;
 }
 .back-btn {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .job-card {
-  border-radius: 10px;
+  border-radius: var(--wb-radius-lg);
 }
 .card-head {
   display: flex;
@@ -209,8 +209,9 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 .job-title {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--wb-text);
 }
 .job-id {
   margin-left: auto;
@@ -240,9 +241,13 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
   border-bottom: 1px solid var(--el-border-color-lighter);
   font-size: 13px;
+}
+.step-item:hover {
+  background: var(--el-fill-color-lighter);
 }
 .step-seq {
   flex: none;

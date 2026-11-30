@@ -252,17 +252,19 @@ onUnmounted(() => {
 .kb-detail-page {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 24px 20px 32px;
 }
 .page-head {
   margin-bottom: 16px;
 }
 .kb-title h3 {
-  margin: 8px 0 4px;
-  font-size: 18px;
+  margin: 10px 0 6px;
+  font-size: 20px;
+  font-weight: 650;
+  color: var(--wb-text);
 }
 .kb-sub {
-  color: var(--el-text-color-secondary);
+  color: var(--wb-text-muted);
   font-size: 13px;
 }
 .ml8 {

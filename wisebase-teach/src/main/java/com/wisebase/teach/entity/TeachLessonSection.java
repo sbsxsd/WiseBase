@@ -27,6 +27,8 @@ public class TeachLessonSection {
     private String objective;
     private String contentMd;
     private String contentHtml;
+    /** 速读档要点摘要（Markdown，惰性生成），版本复制时随章节拷贝 */
+    private String summaryMd;
     /** PENDING/RESEARCHING/GENERATING/REVIEWING/DONE/FAILED/SKIPPED */
     private String status;
     private String citations;

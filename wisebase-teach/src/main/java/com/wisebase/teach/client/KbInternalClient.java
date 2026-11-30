@@ -51,6 +51,14 @@ public class KbInternalClient {
                         String content, Double score, Double rerankScore) {
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record ResearchKbVO(Long kbId, boolean reused) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record ResearchDocVO(Long docId, boolean reused) {
+    }
+
     /** 内部混合检索；失败返回空列表（P0 降级） */
     public List<KbRef> search(Long tenantId, Long userId, Long kbId, String query, int topK) {
         if (kbId == null || query == null || query.isBlank()) {
@@ -75,6 +83,65 @@ public class KbInternalClient {
         } catch (Exception e) {
             log.warn("[teach-kb] 内部检索不可用，降级为空结果 kbId={}: {}", kbId, e.getMessage());
             return Collections.emptyList();
+        }
+    }
+
+    /**
+     * 确保租户存在研究素材库，返回 kbId；失败返回 null（入库降级跳过）。
+     */
+    public Long ensureResearchKb(Long tenantId, Long userId) {
+        if (tenantId == null) {
+            return null;
+        }
+        try {
+            ApiResp<ResearchKbVO> resp = restClient.post()
+                    .uri("/api/internal/research/kb")
+                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                    .header("X-Internal-Token", safe(properties.getKb().getInternalToken()))
+                    .header("X-Tenant-Id", String.valueOf(tenantId))
+                    .header("X-User-Id", String.valueOf(userId == null ? 0L : userId))
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<ApiResp<ResearchKbVO>>() {
+                    });
+            if (resp == null || !resp.success() || resp.data() == null || resp.data().kbId() == null) {
+                log.warn("[teach-kb] 研究素材库建库异常: {}", resp == null ? "空响应" : resp.message());
+                return null;
+            }
+            return resp.data().kbId();
+        } catch (Exception e) {
+            log.warn("[teach-kb] 研究素材库建库失败，入库降级跳过: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 网页素材入库（kb 侧按来源去重键幂等），返回 docId；失败或命中复用语义由 kb 返回。
+     * 失败返回 null，仅影响素材沉淀，不影响本次章节生成。
+     */
+    public Long ingestResearchDoc(Long tenantId, Long userId, Long kbId,
+                                  String title, String url, String content) {
+        if (kbId == null || url == null || url.isBlank() || content == null || content.isBlank()) {
+            return null;
+        }
+        try {
+            ApiResp<ResearchDocVO> resp = restClient.post()
+                    .uri("/api/internal/research/doc")
+                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                    .header("X-Internal-Token", safe(properties.getKb().getInternalToken()))
+                    .header("X-Tenant-Id", String.valueOf(tenantId))
+                    .header("X-User-Id", String.valueOf(userId == null ? 0L : userId))
+                    .body(Map.of("kbId", kbId, "title", safe(title), "url", url, "content", content))
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<ApiResp<ResearchDocVO>>() {
+                    });
+            if (resp == null || !resp.success() || resp.data() == null) {
+                log.warn("[teach-kb] 素材入库异常 url={}: {}", url, resp == null ? "空响应" : resp.message());
+                return null;
+            }
+            return resp.data().docId();
+        } catch (Exception e) {
+            log.warn("[teach-kb] 素材入库失败，仅影响素材沉淀 url={}: {}", url, e.getMessage());
+            return null;
         }
     }
 

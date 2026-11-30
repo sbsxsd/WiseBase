@@ -9,8 +9,12 @@ import com.wisebase.teach.dto.LessonListItemVO;
 import com.wisebase.teach.dto.LessonVO;
 import com.wisebase.teach.dto.OutlineSaveRequest;
 import com.wisebase.teach.dto.ProgressRequest;
+import com.wisebase.teach.dto.RefreshCheckVO;
 import com.wisebase.teach.dto.SectionVO;
+import com.wisebase.teach.service.TeachDepthService;
+import com.wisebase.teach.service.TeachExportService;
 import com.wisebase.teach.service.TeachLessonService;
+import com.wisebase.teach.service.TeachRefreshService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
@@ -25,6 +29,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -35,6 +41,9 @@ import java.util.Map;
 public class TeachLessonController {
 
     private final TeachLessonService lessonService;
+    private final TeachDepthService depthService;
+    private final TeachExportService exportService;
+    private final TeachRefreshService refreshService;
 
     /** 创建文档草稿（不触发生成） */
     @PostMapping
@@ -105,6 +114,18 @@ public class TeachLessonController {
                 .body(lessonService.html(id));
     }
 
+    /** 导出（P3）：format=html/md/pdf，以附件下载；文件名按 RFC 5987 编码支持中文 */
+    @GetMapping("/{id}/export")
+    public ResponseEntity<byte[]> export(@PathVariable Long id, @RequestParam String format) {
+        TeachExportService.ExportFile file = exportService.export(id, format);
+        String encoded = URLEncoder.encode(file.filename(), StandardCharsets.UTF_8).replace("+", "%20");
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(file.contentType()))
+                // attachment 强制下载而非内联打开；filename* 兼容中文文件名
+                .header("Content-Disposition", "attachment; filename*=UTF-8''" + encoded)
+                .body(file.content());
+    }
+
     /** 阅读进度上报（P1 完整 UI，P0 已可用） */
     @PutMapping("/{id}/progress")
     public Result<Void> progress(@PathVariable Long id, @Valid @RequestBody ProgressRequest request) {
@@ -112,10 +133,35 @@ public class TeachLessonController {
         return Result.success();
     }
 
+    /** 来源面板：签发原文快照的短时效预签名链接（仅限本文档引用过的来源） */
+    @GetMapping("/{id}/sources/{sourceId}/snapshot-url")
+    public Result<Map<String, Object>> snapshotUrl(@PathVariable Long id, @PathVariable Long sourceId) {
+        return Result.success(lessonService.snapshotUrl(id, sourceId));
+    }
+
     /** 单章重生成（版本 +1） */
     @PostMapping("/{id}/sections/{seq}/regenerate")
     public Result<Map<String, Object>> regenerateSection(@PathVariable Long id, @PathVariable Integer seq) {
         return Result.success("已提交", Map.of("jobId", lessonService.regenerateSection(id, seq)));
+    }
+
+    /** 生成章节速读摘要（三档讲解·速读档，惰性 LLM 生成并落库） */
+    @PostMapping("/{id}/sections/{seq}/summary")
+    public Result<Map<String, Object>> generateSummary(@PathVariable Long id, @PathVariable Integer seq) {
+        return Result.success("速读摘要已生成",
+                Map.of("seq", seq, "summaryMd", depthService.generateSummary(id, seq)));
+    }
+
+    /** 当前版本缺失速读摘要的章节序号列表（批量生成进度用） */
+    @GetMapping("/{id}/summaries/missing")
+    public Result<List<Integer>> missingSummaries(@PathVariable Long id) {
+        return Result.success(depthService.missingSummarySeqs(id));
+    }
+
+    /** 增量更新提醒（P3）：检查文档引用的网页来源是否超过时效阈值 */
+    @GetMapping("/{id}/refresh-check")
+    public Result<RefreshCheckVO> refreshCheck(@PathVariable Long id) {
+        return Result.success(refreshService.check(id));
     }
 
     @DeleteMapping("/{id}")

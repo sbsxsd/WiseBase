@@ -34,6 +34,12 @@ public class KbDocument {
     /** MinIO 对象 Key */
     private String objectKey;
 
+    /** 网页来源 URL（教学研究素材，内部入库时回填） */
+    private String sourceUrl;
+
+    /** 外部来源去重键（教学研究素材，web-{sha256(canonicalUrl)}） */
+    private String sourceKey;
+
     private Long fileSize;
 
     private DocStatus status;

@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
-import { answerGoal, confirmGoal, createLesson, getGoal } from '@/api/teach'
+import { answerGoal, confirmGoal, createGoalPlan, createLesson, getGoal } from '@/api/teach'
 import type { ClarifyQuestion, TeachGoal } from '@/api/teach'
 
 /**
@@ -22,6 +22,7 @@ const loading = ref(true)
 const submitting = ref(false)
 const confirming = ref(false)
 const creating = ref(false)
+const creatingPlan = ref(false)
 
 const LEVEL_TEXT: Record<string, string> = {
   ZERO: '零基础',
@@ -119,6 +120,18 @@ async function onCreateLesson() {
   }
 }
 
+/** 主题转路线：提交异步规划任务后进入路线页（页面会自动轮询直至结构生成） */
+async function onCreatePlan() {
+  creatingPlan.value = true
+  try {
+    const body = await createGoalPlan(goalId)
+    ElMessage.success('已提交路线规划任务')
+    router.push(`/learn/plans/${body.data.planId}`)
+  } finally {
+    creatingPlan.value = false
+  }
+}
+
 onMounted(() => load(true))
 </script>
 
@@ -184,9 +197,23 @@ onMounted(() => load(true))
       </div>
 
       <div v-else-if="goal.status === 'CONFIRMED'" class="confirmed-block">
-        <el-result icon="success" title="学习目标已确认" sub-title="下一步将基于该目标规划讲解大纲，大纲确认后才会计费生成正文。" />
+        <el-result
+          icon="success"
+          title="学习目标已确认"
+          :sub-title="goal.goalType === 'TOPIC_TO_PATH'
+            ? '下一步将基于该目标规划学习路线，路线确认后才会计费生成课时讲解。'
+            : '下一步将基于该目标规划讲解大纲，大纲确认后才会计费生成正文。'"
+        />
         <div class="actions">
-          <el-button type="primary" :loading="creating" @click="onCreateLesson">创建讲解文档</el-button>
+          <el-button
+            v-if="goal.goalType === 'TOPIC_TO_PATH'"
+            type="primary"
+            :loading="creatingPlan"
+            @click="onCreatePlan"
+          >
+            生成学习路线
+          </el-button>
+          <el-button v-else type="primary" :loading="creating" @click="onCreateLesson">创建讲解文档</el-button>
         </div>
       </div>
     </el-card>
@@ -195,15 +222,15 @@ onMounted(() => load(true))
 
 <style scoped>
 .goal-page {
-  max-width: 860px;
+  max-width: 880px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 24px 20px 32px;
 }
 .back-btn {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .goal-card {
-  border-radius: 10px;
+  border-radius: var(--wb-radius-lg);
 }
 .card-head {
   display: flex;
@@ -212,8 +239,9 @@ onMounted(() => load(true))
   gap: 10px;
 }
 .goal-title {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--wb-text);
 }
 .overview {
   padding-bottom: 16px;

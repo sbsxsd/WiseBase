@@ -114,9 +114,9 @@ onMounted(loadKbs)
 
 <style scoped>
 .debug-page {
-  max-width: 900px;
+  max-width: 920px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 24px 20px 32px;
 }
 .query-card {
   margin-bottom: 16px;
@@ -134,12 +134,20 @@ onMounted(loadKbs)
   flex: 1;
 }
 .hint {
-  margin-top: 10px;
-  color: var(--el-text-color-secondary);
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
+  color: var(--wb-text-muted);
   font-size: 12px;
+  line-height: 1.7;
 }
 .hit-card {
   margin-bottom: 12px;
+  transition: transform 0.18s ease;
+}
+.hit-card:hover {
+  transform: translateY(-1px);
 }
 .hit-head {
   display: flex;
@@ -148,8 +156,17 @@ onMounted(loadKbs)
   margin-bottom: 8px;
 }
 .rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--wb-primary-soft);
+  color: var(--wb-primary);
+  font-size: 12px;
   font-weight: 700;
-  color: var(--el-color-primary);
 }
 .doc-name {
   font-size: 14px;

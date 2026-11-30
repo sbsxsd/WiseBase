@@ -58,7 +58,8 @@ public class CitationService {
         Map<Integer, SourceRef> refByIndex = new LinkedHashMap<>();
         Map<Integer, TeachSource> sourceByIndex = new LinkedHashMap<>();
         for (SourceRef ref : refs) {
-            if (ref.chunkId() == null) {
+            // 用户切片与网页来源都要落库；两者都缺标识的脏数据跳过
+            if (ref.chunkId() == null && (ref.url() == null || ref.url().isBlank())) {
                 continue;
             }
             TeachSource source = ensureSource(lesson.getTenantId(), ref);
@@ -92,23 +93,42 @@ public class CitationService {
     }
 
     private TeachSource ensureSource(Long tenantId, SourceRef ref) {
-        String sourceKey = "chunk-" + ref.chunkId();
+        boolean web = ref.isWeb();
+        String sourceKey = web
+                ? "web-" + sha256(ref.canonicalUrl() == null || ref.canonicalUrl().isBlank()
+                        ? ref.url() : ref.canonicalUrl())
+                : "chunk-" + ref.chunkId();
         TeachSource existing = sourceMapper.selectOne(Wrappers.<TeachSource>lambdaQuery()
                 .eq(TeachSource::getTenantId, tenantId)
                 .eq(TeachSource::getSourceKey, sourceKey)
                 .last("LIMIT 1"));
         if (existing != null) {
+            fillSnapshotKey(existing, ref);
             return existing;
         }
         TeachSource source = new TeachSource();
         source.setTenantId(tenantId);
-        source.setSourceType("KB_CHUNK");
         source.setSourceKey(sourceKey);
-        source.setKbId(ref.kbId());
-        source.setDocId(ref.docId());
-        source.setChunkId(ref.chunkId());
-        source.setAuthorityLevel(1);
-        source.setUnverified(0);
+        if (web) {
+            int level = ref.authorityLevel() == null ? 4 : ref.authorityLevel();
+            source.setSourceType("WEB");
+            source.setUrl(ref.url());
+            source.setCanonicalUrl(ref.canonicalUrl());
+            source.setDomain(ref.domain());
+            source.setAuthorityLevel(level);
+            // 等级 4 为一般网页，显式标记「未经权威验证」
+            source.setUnverified(level >= 4 ? 1 : 0);
+            source.setPublishedAt(ref.publishedAt());
+            // P1-B：记录原文快照地址；抓取/快照失败时为空，引用仍保留原始 URL
+            source.setSnapshotKey(ref.snapshotKey());
+        } else {
+            source.setSourceType("KB_CHUNK");
+            source.setKbId(ref.kbId());
+            source.setDocId(ref.docId());
+            source.setChunkId(ref.chunkId());
+            source.setAuthorityLevel(1);
+            source.setUnverified(0);
+        }
         source.setTitle(ref.docName());
         source.setSnippet(truncate(ref.content(), SNIPPET_MAX_CHARS));
         source.setContentHash(sha256(ref.content()));
@@ -126,6 +146,24 @@ public class CitationService {
                 throw e;
             }
             return duplicated;
+        }
+    }
+
+    /**
+     * 已存在的网页来源在后续检索中拿到快照地址时补齐，避免历史来源永远缺快照。
+     * 补齐失败只告警：引用关系本身仍然有效。
+     */
+    private void fillSnapshotKey(TeachSource source, SourceRef ref) {
+        String key = ref.snapshotKey();
+        if (!ref.isWeb() || key == null || key.isBlank()
+                || (source.getSnapshotKey() != null && !source.getSnapshotKey().isBlank())) {
+            return;
+        }
+        source.setSnapshotKey(key);
+        try {
+            sourceMapper.updateById(source);
+        } catch (Exception e) {
+            log.warn("[teach-citation] 补齐快照地址失败 sourceId={}: {}", source.getId(), e.getMessage());
         }
     }
 
@@ -164,8 +202,7 @@ public class CitationService {
         citation.setSectionId(sectionId);
         citation.setSourceId(sourceId);
         citation.setQuote(truncate(ref.content(), QUOTE_MAX_CHARS));
-        citation.setLocator((ref.docName() == null ? "用户资料" : ref.docName())
-                + " #" + (ref.seq() == null ? "-" : ref.seq() + 1));
+        citation.setLocator(locatorOf(ref));
         citation.setRelevance(ref.rerankScore() == null ? null : BigDecimal.valueOf(ref.rerankScore()));
         citation.setOrderNo(index);
         try {
@@ -201,12 +238,24 @@ public class CitationService {
         vo.setDocId(source.getDocId());
         vo.setDocName(source.getTitle());
         vo.setQuote(truncate(ref.content(), QUOTE_MAX_CHARS));
-        vo.setLocator((ref.docName() == null ? "用户资料" : ref.docName())
-                + " #" + (ref.seq() == null ? "-" : ref.seq() + 1));
+        vo.setLocator(locatorOf(ref));
         vo.setRelevance(ref.rerankScore());
         vo.setAuthorityLevel(source.getAuthorityLevel());
         vo.setSourceType(source.getSourceType());
+        vo.setUrl(source.getUrl());
+        vo.setDomain(source.getDomain());
+        vo.setPublishedAt(source.getPublishedAt());
+        vo.setSnapshotKey(source.getSnapshotKey());
+        vo.setFetchedAt(source.getFetchedAt());
         return vo;
+    }
+
+    private String locatorOf(SourceRef ref) {
+        if (ref.isWeb()) {
+            return truncate(ref.docName() == null ? ref.domain() : ref.docName(), 200);
+        }
+        return (ref.docName() == null ? "用户资料" : ref.docName())
+                + " #" + (ref.seq() == null ? "-" : ref.seq() + 1);
     }
 
     private String truncate(String value, int max) {

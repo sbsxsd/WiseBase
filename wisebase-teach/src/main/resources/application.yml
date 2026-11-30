@@ -58,6 +58,14 @@ wisebase:
   # 严格模式：内部令牌为仓库默认值时拒绝启动；生产置 true
   internal:
     strict: ${WISEBASE_INTERNAL_STRICT:false}
+  # 原文快照对象存储：使用独立桶，避免与 kb 文档桶对账巡检互相影响
+  minio:
+    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    access-key: ${MINIO_ACCESS_KEY:minioadmin}
+    secret-key: ${MINIO_SECRET_KEY:minioadmin}
+    bucket: ${TEACH_MINIO_BUCKET:wisebase-teach}
+    auto-create-bucket: true
+    check-on-startup: true
   teach:
     kb:
       base-url: ${KB_BASE_URL:http://localhost:8082}
@@ -74,10 +82,25 @@ wisebase:
       max-active-jobs-per-tenant: 3
       review-threshold: 70
     research:
-      # P0 关闭外部权威检索，仅使用用户知识库；P1 打开
-      enabled: ${TEACH_RESEARCH_ENABLED:false}
+      # 外部权威检索：未配置 TAVILY_API_KEY 时自动降级为仅用用户知识库
+      enabled: ${TEACH_RESEARCH_ENABLED:true}
+      api-key: ${TAVILY_API_KEY:}
       max-pages-per-section: 4
       reuse-days: 7
+      max-queries-per-section: 3
+      max-web-refs-per-section: 3
+      max-results-per-query: 5
+      connect-timeout-ms: 3000
+      read-timeout-ms: 8000
+      # P1-B 抓取层：默认仅允许 80/443，关闭自动重定向并逐跳做 SSRF 校验
+      fetch-enabled: ${TEACH_FETCH_ENABLED:true}
+      fetch-max-bytes: 2000000
+      fetch-max-redirects: 5
+      fetch-allowed-ports: 80,443
+      # 正文进入 Prompt 的上限，快照 HTML 不截断
+      extract-max-chars: 8000
+      # 每章最多抓取并生成快照的网页数，其余只使用检索摘要
+      max-fetch-per-section: 2
     authority:
       config-path: classpath:authority-domains.yml
 

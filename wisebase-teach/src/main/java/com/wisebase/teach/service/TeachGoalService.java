@@ -118,6 +118,16 @@ public class TeachGoalService {
         goalMapper.updateById(goal);
     }
 
+    /** 归档学习目标：仅标记状态，不删除其下讲解文档 */
+    public void archive(Long goalId) {
+        TeachGoal goal = requireOwned(goalId);
+        if (GoalStatus.ARCHIVED.name().equals(goal.getStatus())) {
+            return;
+        }
+        goal.setStatus(GoalStatus.ARCHIVED.name());
+        goalMapper.updateById(goal);
+    }
+
     public TeachGoal requireOwned(Long goalId) {
         TeachGoal goal = goalMapper.selectOne(Wrappers.<TeachGoal>lambdaQuery()
                 .eq(TeachGoal::getId, goalId)

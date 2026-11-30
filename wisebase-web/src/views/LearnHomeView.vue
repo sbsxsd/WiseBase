@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { onActivated, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
-import { listGoals, listLessons } from '@/api/teach'
+import { archiveGoal, listGoals, listLessons } from '@/api/teach'
 import type { TeachGoalListItem, TeachLessonListItem } from '@/api/teach'
 
 /**
  * 学习中心：
  * - 学习目标卡片：草稿 → 补充画像，待确认 → 确认目标，已确认 → 创建讲解文档
  * - 讲解文档卡片：按状态引导到大纲页 / 任务进度 / 阅读页
- * 两张列表各自分页，均按更新时间倒序。
+ * 两张列表各自分页：目标按更新时间倒序，讲解文档按最近阅读优先。
  */
 const router = useRouter()
 
@@ -64,11 +65,34 @@ function goalActionText(status: string) {
   if (status === 'DRAFT') return '继续补充信息'
   if (status === 'READY') return '确认学习目标'
   if (status === 'CONFIRMED') return '创建讲解文档'
+  if (status === 'ARCHIVED') return '已归档'
   return '查看详情'
+}
+
+async function onArchive(goal: TeachGoalListItem) {
+  const ok = await ElMessageBox.confirm(
+    `确定归档「${goal.title}」？归档后仍可查看，不会删除其下讲解文档。`,
+    '归档学习目标',
+    { type: 'warning', confirmButtonText: '归档', cancelButtonText: '取消' }
+  ).catch(() => false)
+  if (!ok) return
+  await archiveGoal(goal.id)
+  ElMessage.success('已归档')
+  fetchGoals()
 }
 
 function lessonStatusText(status: string) {
   return LESSON_STATUS_TEXT[status] || status
+}
+
+/** 已生成文档优先展示学习状态（未开始/学习中/已完成），未生成文档仍展示生成状态 */
+function lessonTag(lesson: TeachLessonListItem) {
+  if (READY_STATUS.has(lesson.status)) {
+    if (lesson.learnStatus === 'COMPLETED') return { text: '已完成', type: 'success' }
+    if (lesson.learnStatus === 'LEARNING') return { text: '学习中', type: 'warning' }
+    return { text: '未开始', type: 'info' }
+  }
+  return { text: lessonStatusText(lesson.status), type: lessonStatusType(lesson.status) }
 }
 
 function lessonStatusType(status: string) {
@@ -84,6 +108,11 @@ function lessonActionText(status: string) {
   if (READY_STATUS.has(status)) return '继续阅读'
   if (OUTLINE_STATUS.has(status)) return '查看大纲'
   return '查看进度'
+}
+
+function lessonActionTextByItem(lesson: TeachLessonListItem) {
+  if (READY_STATUS.has(lesson.status) && lesson.learnStatus === 'COMPLETED') return '再次阅读'
+  return lessonActionText(lesson.status)
 }
 
 /** 大纲阶段去大纲页（失败也在该页可重试/返回），其余进阅读页看生成进度 */
@@ -174,7 +203,18 @@ onActivated(refresh)
               </div>
               <div class="item-foot">
                 <span class="time">更新于 {{ formatTime(g.updateTime) }}</span>
-                <span class="foot-action">{{ goalActionText(g.status) }}</span>
+                <span class="foot-right">
+                  <el-button
+                    v-if="g.status !== 'ARCHIVED'"
+                    link
+                    type="info"
+                    size="small"
+                    @click.stop="onArchive(g)"
+                  >
+                    归档
+                  </el-button>
+                  <span class="foot-action">{{ goalActionText(g.status) }}</span>
+                </span>
               </div>
             </el-card>
           </el-col>
@@ -207,8 +247,8 @@ onActivated(refresh)
             <el-card class="item-card" shadow="hover" @click="openLesson(l)">
               <div class="item-title-row">
                 <span class="item-title">{{ l.title }}</span>
-                <el-tag size="small" :type="lessonStatusType(l.status)" effect="plain">
-                  {{ lessonStatusText(l.status) }}
+                <el-tag size="small" :type="lessonTag(l).type" effect="plain">
+                  {{ lessonTag(l).text }}
                 </el-tag>
               </div>
               <div class="item-sub">
@@ -220,7 +260,7 @@ onActivated(refresh)
               </div>
               <div class="item-foot">
                 <span class="time">更新于 {{ formatTime(l.updateTime) }}</span>
-                <span class="foot-action">{{ lessonActionText(l.status) }}</span>
+                <span class="foot-action">{{ lessonActionTextByItem(l) }}</span>
               </div>
             </el-card>
           </el-col>
@@ -243,49 +283,69 @@ onActivated(refresh)
 .learn-home {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 24px 20px 32px;
 }
 .page-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
 .page-title {
   margin: 0;
-  font-size: 20px;
-  font-weight: 600;
+  font-size: 22px;
+  font-weight: 650;
+  color: var(--wb-text);
 }
 .page-sub {
   margin: 6px 0 0;
   font-size: 13px;
-  color: var(--el-text-color-secondary);
+  color: var(--wb-text-muted);
 }
 .panel {
-  background: #fff;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  padding: 16px;
-  margin-bottom: 16px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-lg);
+  box-shadow: var(--wb-shadow-sm);
+  padding: 18px;
+  margin-bottom: 18px;
 }
 .panel-head {
   display: flex;
   align-items: baseline;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .panel-title {
+  position: relative;
+  padding-left: 10px;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 650;
+  color: var(--wb-text);
+}
+.panel-title::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 3px;
+  bottom: 3px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--wb-gradient);
 }
 .panel-count {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--wb-text-muted);
 }
 .item-card {
   margin-bottom: 16px;
   cursor: pointer;
+  border-radius: var(--wb-radius);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.item-card:hover {
+  transform: translateY(-2px);
 }
 .item-title-row {
   display: flex;
@@ -296,6 +356,7 @@ onActivated(refresh)
 .item-title {
   font-weight: 600;
   line-height: 1.4;
+  color: var(--wb-text);
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -304,7 +365,7 @@ onActivated(refresh)
 .item-sub {
   margin-top: 6px;
   font-size: 13px;
-  color: var(--el-text-color-secondary);
+  color: var(--wb-text-muted);
   height: 20px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -314,12 +375,12 @@ onActivated(refresh)
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 .progress-label {
   flex: none;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--wb-text-muted);
 }
 .progress-bar {
   flex: 1;
@@ -334,11 +395,17 @@ onActivated(refresh)
 }
 .time {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--wb-text-muted);
+}
+.foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
 .foot-action {
   font-size: 13px;
-  color: var(--el-color-primary);
+  font-weight: 500;
+  color: var(--wb-primary);
 }
 .pager {
   justify-content: center;

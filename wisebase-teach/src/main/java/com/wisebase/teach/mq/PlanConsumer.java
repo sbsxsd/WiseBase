@@ -11,6 +11,7 @@ import com.wisebase.teach.enums.SectionStatus;
 import com.wisebase.teach.mapper.TeachLessonMapper;
 import com.wisebase.teach.mapper.TeachLessonSectionMapper;
 import com.wisebase.teach.service.OutlineGenerationService;
+import com.wisebase.teach.service.PlanGenerationService;
 import com.wisebase.teach.service.TeachJobService;
 import com.wisebase.teach.util.JsonUtils;
 import lombok.RequiredArgsConstructor;
@@ -21,7 +22,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 
-/** 大纲 / 整篇生成初始化消费者 */
+/** 路线规划 / 大纲 / 整篇生成初始化消费者 */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -31,6 +32,7 @@ public class PlanConsumer {
     private final TeachLessonMapper lessonMapper;
     private final TeachLessonSectionMapper sectionMapper;
     private final OutlineGenerationService outlineGenerationService;
+    private final PlanGenerationService planGenerationService;
     private final MqPublisher mqPublisher;
 
     @RabbitListener(queues = RabbitConfig.PLAN_QUEUE)
@@ -43,6 +45,10 @@ public class PlanConsumer {
             }
             TeachJob job = jobService.require(message.getJobId());
             if (JobStatus.CANCELED.name().equals(job.getStatus())) {
+                return;
+            }
+            if (JobType.PLAN.name().equals(message.getJobType())) {
+                planGenerationService.generate(job);
                 return;
             }
             if (JobType.OUTLINE.name().equals(message.getJobType())) {

@@ -385,13 +385,13 @@ onBeforeUnmount(() => {
 .outline-page {
   max-width: 920px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 24px 20px 32px;
 }
 .back-btn {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .outline-card {
-  border-radius: 10px;
+  border-radius: var(--wb-radius-lg);
 }
 .card-head {
   display: flex;
@@ -400,8 +400,9 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 .lesson-title {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--wb-text);
 }
 .goal-link {
   margin-left: auto;
@@ -426,10 +427,15 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 .section-item {
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 8px;
-  padding: 12px;
-  background: var(--el-fill-color-blank);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  padding: 14px;
+  background: #fff;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.section-item:hover {
+  border-color: var(--el-color-primary-light-7);
+  box-shadow: var(--wb-shadow-xs);
 }
 .section-row {
   display: flex;

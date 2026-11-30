@@ -54,4 +54,11 @@ public class TeachGoalController {
         goalService.confirm(id);
         return Result.success("已确认", null);
     }
+
+    /** 归档学习目标（不删除其下讲解文档） */
+    @PostMapping("/{id}/archive")
+    public Result<Void> archive(@PathVariable Long id) {
+        goalService.archive(id);
+        return Result.success("已归档", null);
+    }
 }

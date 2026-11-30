@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PromptGuardTest {
 
     private final SectionGenerationService service = new SectionGenerationService(
-            null, null, null, null, null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null, null, null, null, null);
 
     @Test
     void neutralizesBoundaryMarkers() {

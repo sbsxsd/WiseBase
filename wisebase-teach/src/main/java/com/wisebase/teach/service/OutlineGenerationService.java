@@ -37,6 +37,7 @@ public class OutlineGenerationService {
     private final LlmService llmService;
     private final KbInternalClient kbClient;
     private final TeachProperties properties;
+    private final TeachLessonService lessonService;
 
     public void generate(TeachJob job) {
         TeachLesson lesson = lessonMapper.selectById(job.getLessonId());
@@ -93,6 +94,15 @@ public class OutlineGenerationService {
         jobService.refreshProgress(job.getId());
         jobService.markDone(job.getId(), false, null);
         log.info("[teach-outline] 完成 lessonId={}, sections={}", lesson.getId(), sections.size());
+
+        // P2 路线课时：大纲落库成功后自动确认并投递全文生成，无需人工确认
+        if (updated > 0 && lesson.getPlanItemId() != null) {
+            try {
+                lessonService.autoGenerateForPlanItem(lesson.getId());
+            } catch (Exception e) {
+                log.error("[teach-outline] 路线课时自动生成链路失败 lessonId={}", lesson.getId(), e);
+            }
+        }
     }
 
     private String buildPrompt(TeachGoal goal, TeachLesson lesson, String refs) {

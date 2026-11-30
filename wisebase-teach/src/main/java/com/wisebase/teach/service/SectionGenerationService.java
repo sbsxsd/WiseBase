@@ -2,6 +2,7 @@ package com.wisebase.teach.service;
 
 import com.wisebase.common.util.TokenEstimator;
 import com.wisebase.teach.client.KbInternalClient;
+import com.wisebase.teach.config.TeachProperties;
 import com.wisebase.teach.dto.CitationVO;
 import com.wisebase.teach.dto.SourceRef;
 import com.wisebase.teach.entity.TeachGoal;
@@ -43,6 +44,8 @@ import java.util.regex.Matcher;
 public class SectionGenerationService {
 
     private static final String RENDER_LOCK = "teach:lesson:%d:render-lock";
+    /** 单章最多注入的来源条数（用户资料 + 网页来源） */
+    private static final int MAX_REFS = 5;
 
     /** 正文中的 [Sn] 引用标记（SEC-07 白名单校验用） */
     private static final java.util.regex.Pattern CITATION_MARK =
@@ -54,6 +57,8 @@ public class SectionGenerationService {
     private final TeachJobService jobService;
     private final LlmService llmService;
     private final KbInternalClient kbClient;
+    private final ResearchService researchService;
+    private final TeachProperties teachProperties;
     private final RenderService renderService;
     private final CitationService citationService;
     private final MqPublisher mqPublisher;
@@ -109,7 +114,7 @@ public class SectionGenerationService {
                 return;
             }
             TeachGoal goal = goalMapper.selectById(lesson.getGoalId());
-            CollectedRefs collected = collectRefs(goal, section);
+            CollectedRefs collected = collectRefs(goal, section, job.getId(), lesson.getId());
             String system = "你是面向中文学习者的计算机/AI 讲师。只输出 Markdown 正文，不要输出解释性前后缀。";
             String user = buildPrompt(lesson, section, goal, collected.text());
             String content = llmService.complete("SECTION", lesson.getTenantId(), job.getId(),
@@ -209,6 +214,7 @@ public class SectionGenerationService {
                 .append("写作要求：\n")
                 .append("1. 结构固定：本节目标、一句话理解（生活类比）、原理拆解、示例/代码、常见误区、自测题2道、延伸阅读；\n")
                 .append("2. 事实性结论后用 [S1] 标注来源；无资料支撑的内容标注 [通用知识]；\n")
+                .append("2.1 引用标注「权威等级 4」的网页来源时，必须在该句末尾追加 [未经权威验证]；\n")
                 .append("3. 代码必须可运行并声明版本，不确定的 API 不要写；\n")
                 .append("4. 面向 ").append(level).append("，术语首次出现给出中英文与一句话定义；\n")
                 .append("5. 不要连续复述资料原文超过 50 字，用自己的话重写；只输出 Markdown。");
@@ -245,7 +251,7 @@ public class SectionGenerationService {
         return sb.toString();
     }
 
-    private CollectedRefs collectRefs(TeachGoal goal, TeachLessonSection section) {
+    private CollectedRefs collectRefs(TeachGoal goal, TeachLessonSection section, Long jobId, Long lessonId) {
         String fallback = "（无，请基于通用知识回答，并标注[通用知识]）";
         if (goal == null) {
             return new CollectedRefs(fallback, List.of());
@@ -263,14 +269,51 @@ public class SectionGenerationService {
                 }
                 String content = hit.content().length() > 1200 ? hit.content().substring(0, 1200) : hit.content();
                 int index = refs.size() + 1;
-                refs.add(new SourceRef(index, kbId, hit.chunkId(), hit.docId(), hit.docName(),
+                refs.add(SourceRef.kbChunk(index, kbId, hit.chunkId(), hit.docId(), hit.docName(),
                         hit.seq(), hit.content(), hit.rerankScore()));
                 text.append("[S").append(index).append("] 来源：")
                         .append(hit.docName() == null ? "用户资料" : hit.docName())
                         .append('\n').append(content).append("\n\n");
-                if (refs.size() >= 5) {
+                if (refs.size() >= MAX_REFS) {
                     break outer;
                 }
+            }
+        }
+        // P1-B 研究素材库：用户资料之外，优先复用本租户已入库的网页素材（比重新检索更准）
+        int remainingAfterKb = MAX_REFS - refs.size();
+        if (remainingAfterKb > 0) {
+            Long researchKbId = kbClient.ensureResearchKb(goal.getTenantId(), goal.getUserId());
+            if (researchKbId != null) {
+                for (KbInternalClient.KbRef hit : kbClient.search(goal.getTenantId(), goal.getUserId(),
+                        researchKbId, query, 2)) {
+                    if (hit.content() == null || hit.content().isBlank()) {
+                        continue;
+                    }
+                    String content = hit.content().length() > 1200 ? hit.content().substring(0, 1200) : hit.content();
+                    int index = refs.size() + 1;
+                    refs.add(SourceRef.kbChunk(index, researchKbId, hit.chunkId(), hit.docId(),
+                            hit.docName(), hit.seq(), hit.content(), hit.rerankScore()));
+                    text.append("[S").append(index).append("] 来源：")
+                            .append(hit.docName() == null ? "研究素材" : hit.docName())
+                            .append("（权威网页素材）\n").append(content).append("\n\n");
+                    if (refs.size() >= MAX_REFS) {
+                        break;
+                    }
+                }
+            }
+        }
+        // P1 权威检索：在用户资料与素材库之外补充网页来源；未配置 Key 或检索失败时静默降级
+        int remaining = MAX_REFS - refs.size();
+        if (remaining > 0) {
+            int webQuota = Math.min(remaining, teachProperties.getResearch().getMaxWebRefsPerSection());
+            List<SourceRef> webRefs = researchService.research(goal, section, jobId, lessonId,
+                    refs.size() + 1, webQuota);
+            for (SourceRef ref : webRefs) {
+                refs.add(ref);
+                text.append("[S").append(ref.index()).append("] 来源：")
+                        .append(ref.docName()).append("（").append(ref.domain())
+                        .append("，权威等级 ").append(ref.authorityLevel()).append("）\n")
+                        .append(ref.content()).append("\n\n");
             }
         }
         return refs.isEmpty() ? new CollectedRefs(fallback, List.of())

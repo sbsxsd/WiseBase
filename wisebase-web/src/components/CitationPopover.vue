@@ -99,11 +99,11 @@ const sourceTypeText = computed(() => {
   position: fixed;
   z-index: 3000;
   width: 360px;
-  padding: 12px 14px;
+  padding: 14px 16px;
   background: #fff;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-lg);
+  box-shadow: var(--wb-shadow-lg);
   font-size: 13px;
   line-height: 1.6;
   color: var(--el-text-color-regular);

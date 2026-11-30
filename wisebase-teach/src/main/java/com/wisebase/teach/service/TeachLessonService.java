@@ -22,6 +22,7 @@ import com.wisebase.teach.entity.TeachJob;
 import com.wisebase.teach.entity.TeachLesson;
 import com.wisebase.teach.entity.TeachLessonCitation;
 import com.wisebase.teach.entity.TeachLessonSection;
+import com.wisebase.teach.entity.TeachSource;
 import com.wisebase.teach.enums.GoalStatus;
 import com.wisebase.teach.enums.JobStatus;
 import com.wisebase.teach.enums.JobType;
@@ -32,6 +33,7 @@ import com.wisebase.teach.config.TeachProperties;
 import com.wisebase.teach.mapper.TeachLessonCitationMapper;
 import com.wisebase.teach.mapper.TeachLessonMapper;
 import com.wisebase.teach.mapper.TeachLessonSectionMapper;
+import com.wisebase.teach.mapper.TeachSourceMapper;
 import com.wisebase.teach.mq.MqPublisher;
 import com.wisebase.teach.mq.TeachMessage;
 import com.wisebase.teach.util.JsonUtils;
@@ -46,6 +48,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 /** 讲解文档：草稿、大纲、生成、阅读进度、单章重生成 */
 @Slf4j
@@ -56,6 +59,8 @@ public class TeachLessonService {
     private final TeachLessonMapper lessonMapper;
     private final TeachLessonSectionMapper sectionMapper;
     private final TeachLessonCitationMapper citationMapper;
+    private final TeachSourceMapper sourceMapper;
+    private final WebSnapshotService webSnapshotService;
     private final TeachGoalService goalService;
     private final TeachJobService jobService;
     private final MqPublisher mqPublisher;
@@ -185,7 +190,85 @@ public class TeachLessonService {
         if (existing > 0) {
             throw new BusinessException(ErrorCode.TEACH_LESSON_STATUS_ILLEGAL, "章节已存在，请勿重复生成");
         }
+        long budget = clampBudget(request.getTokenBudget());
+        String idem = blank(request.getIdempotencyKey())
+                ? "lesson-" + lesson.getId() + "-v" + lesson.getVersion() : request.getIdempotencyKey();
+        Long jobId = submitGeneration(lesson, outline, budget, idem);
+        if (jobId == null) {
+            throw new BusinessException(ErrorCode.TEACH_LESSON_STATUS_ILLEGAL,
+                    "该文档当前版本已提交过生成任务，请通过任务页重试");
+        }
+        return jobId;
+    }
 
+    /**
+     * 路线课时批量触发大纲（P2）：与 {@link #outline(Long)} 一致但跳过并发限额——
+     * 路线编排会一次性提交多个大纲任务，章节级并发由 MQ 消费并发控制。
+     */
+    @Transactional
+    public Long outlineForPlanItem(Long lessonId) {
+        TeachLesson lesson = requireOwned(lessonId);
+        if (lesson.getPlanItemId() == null) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "该文档不是路线课时");
+        }
+        if (!LessonStatus.DRAFT.name().equals(lesson.getStatus())
+                && !LessonStatus.FAILED.name().equals(lesson.getStatus())) {
+            throw new BusinessException(ErrorCode.TEACH_LESSON_STATUS_ILLEGAL,
+                    "当前状态不允许生成大纲");
+        }
+        lesson.setStatus(LessonStatus.PLANNING.name());
+        lessonMapper.updateById(lesson);
+
+        TeachJob job = jobService.createJob(lesson.getTenantId(), lesson.getUserId(), lesson.getGoalId(),
+                null, lesson.getId(), JobType.OUTLINE.name(),
+                "outline-" + lesson.getId() + "-v" + lesson.getVersion(),
+                1, 8000L);
+        if (!JobStatus.QUEUED.name().equals(job.getStatus())
+                && !JobStatus.RUNNING.name().equals(job.getStatus())) {
+            throw new BusinessException(ErrorCode.TEACH_LESSON_STATUS_ILLEGAL, "大纲任务已结束，请刷新后重试");
+        }
+        jobService.addStep(lesson.getTenantId(), job.getId(), 1, StepType.OUTLINE.name(),
+                lesson.getId(), "生成大纲");
+        publishAfterCommit(() -> mqPublisher.publishPlan(TeachMessage.builder()
+                .jobId(job.getId()).jobType(JobType.OUTLINE.name())
+                .goalId(lesson.getGoalId()).lessonId(lesson.getId())
+                .tenantId(lesson.getTenantId()).userId(lesson.getUserId())
+                .version(lesson.getVersion())
+                .build()));
+        return job.getId();
+    }
+
+    /**
+     * 路线课时自动链路（P2）：大纲任务完成后由消费线程调用，自动确认大纲并投递全文生成。
+     * MQ 线程无 UserContext，全部走条件更新与实体驱动，不经过 requireOwned/限额校验。
+     */
+    @Transactional
+    public void autoGenerateForPlanItem(Long lessonId) {
+        TeachLesson lesson = lessonMapper.selectById(lessonId);
+        if (lesson == null || lesson.getPlanItemId() == null) {
+            return;
+        }
+        if (lessonMapper.confirmOutline(lessonId, lesson.getVersion()) == 0) {
+            return;
+        }
+        TeachLesson confirmed = lessonMapper.selectById(lessonId);
+        List<OutlineSection> outline = parseOutline(confirmed);
+        if (outline.isEmpty()) {
+            return;
+        }
+        long existing = sectionMapper.selectCount(Wrappers.<TeachLessonSection>lambdaQuery()
+                .eq(TeachLessonSection::getLessonId, lessonId)
+                .eq(TeachLessonSection::getVersion, confirmed.getVersion()));
+        if (existing > 0) {
+            return;
+        }
+        submitGeneration(confirmed, outline, clampBudget(null),
+                "lesson-" + confirmed.getId() + "-v" + confirmed.getVersion());
+    }
+
+    /** 大纲确认后的公共提交逻辑：建章节、建任务与步骤、QUEUED、投递 LESSON 消息；历史任务命中返回 null */
+    private Long submitGeneration(TeachLesson lesson, List<OutlineSection> outline,
+                                  long budget, String idemKey) {
         List<TeachLessonSection> sections = new ArrayList<>();
         for (OutlineSection os : outline) {
             TeachLessonSection section = new TeachLessonSection();
@@ -206,18 +289,16 @@ public class TeachLessonService {
             sections.add(section);
         }
 
-        long budget = clampBudget(request.getTokenBudget());
-        String idem = blank(request.getIdempotencyKey())
-                ? "lesson-" + lesson.getId() + "-v" + lesson.getVersion() : request.getIdempotencyKey();
         int totalSteps = sections.size() + 2;
         TeachJob job = jobService.createJob(lesson.getTenantId(), lesson.getUserId(), lesson.getGoalId(),
-                null, lesson.getId(), JobType.LESSON.name(), idem, totalSteps, budget);
+                null, lesson.getId(), JobType.LESSON.name(), idemKey, totalSteps, budget);
         // TEACH-06：幂等键命中时返回的是历史 job——可能已 DONE/FAILED，向其追加步骤或重投消息
-        // 都会破坏状态机，直接拒绝并提示走任务重试入口
+        // 都会破坏状态机。用户端点抛错提示走任务重试；路线自动链路容忍跳过（返回 null）
         if (!JobStatus.QUEUED.name().equals(job.getStatus())
                 && !JobStatus.RUNNING.name().equals(job.getStatus())) {
-            throw new BusinessException(ErrorCode.TEACH_LESSON_STATUS_ILLEGAL,
-                    "该文档当前版本已提交过生成任务，请通过任务页重试");
+            log.warn("[teach-lesson] 幂等键命中历史任务，跳过提交 lessonId={}, jobId={}",
+                    lesson.getId(), job.getId());
+            return null;
         }
 
         int seq = 1;
@@ -247,13 +328,15 @@ public class TeachLessonService {
         return job.getId();
     }
 
-    /** 我的讲解文档列表（按更新时间倒序分页） */
+    /** 我的讲解文档列表（最近阅读优先，其次按更新时间倒序分页） */
     public PageResult<LessonListItemVO> list(PageQuery query) {
         Page<TeachLesson> page = Page.of(query.getPageNum(), query.getPageSize());
         IPage<TeachLesson> result = lessonMapper.selectPage(page,
                 Wrappers.<TeachLesson>lambdaQuery()
                         .eq(TeachLesson::getTenantId, tenantId())
                         .eq(TeachLesson::getUserId, userId())
+                        // last_read_at 为空的未读文档在 MySQL DESC 下排最后
+                        .orderByDesc(TeachLesson::getLastReadAt)
                         .orderByDesc(TeachLesson::getUpdateTime));
         return PageResult.of(result.getRecords().stream().map(LessonListItemVO::from).toList(),
                 result.getTotal(), result.getCurrent(), result.getSize());
@@ -362,6 +445,7 @@ public class TeachLessonService {
             } else {
                 copy.setContentMd(old.getContentMd());
                 copy.setContentHtml(old.getContentHtml());
+                copy.setSummaryMd(old.getSummaryMd());
                 // 引用快照必须随章节一起复制，否则前端角标找不到对应的 CitationVO
                 copy.setCitations(old.getCitations());
                 copy.setStatus(old.getStatus());
@@ -445,6 +529,26 @@ public class TeachLessonService {
         }
     }
 
+    /** 快照预签名 URL：校验课程归属与引用关系后签发短时效直链（P1 来源面板） */
+    public Map<String, Object> snapshotUrl(Long lessonId, Long sourceId) {
+        requireOwned(lessonId);
+        Long count = citationMapper.selectCount(Wrappers.<TeachLessonCitation>lambdaQuery()
+                .eq(TeachLessonCitation::getLessonId, lessonId)
+                .eq(TeachLessonCitation::getSourceId, sourceId));
+        if (count == null || count == 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "该来源未被本文档引用");
+        }
+        TeachSource source = sourceMapper.selectById(sourceId);
+        if (source == null || source.getSnapshotKey() == null || source.getSnapshotKey().isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "该来源暂无原文快照");
+        }
+        try {
+            return Map.of("url", webSnapshotService.presignedUrl(source.getSnapshotKey()));
+        } catch (IllegalStateException e) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "快照链接生成失败，请稍后重试");
+        }
+    }
+
     public TeachLesson requireOwned(Long lessonId) {
         TeachLesson lesson = lessonMapper.selectOne(Wrappers.<TeachLesson>lambdaQuery()
                 .eq(TeachLesson::getId, lessonId)
@@ -507,6 +611,7 @@ public class TeachLessonService {
         vo.setObjective(section.getObjective());
         vo.setContentMd(section.getContentMd());
         vo.setContentHtml(section.getContentHtml());
+        vo.setSummaryMd(section.getSummaryMd());
         vo.setCitations(JsonUtils.parseList(section.getCitations(), CitationVO.class));
         vo.setError(section.getError());
         return vo;

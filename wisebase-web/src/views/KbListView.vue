@@ -82,6 +82,14 @@ onActivated(fetchList)
 
 <template>
   <div class="kb-list-page">
+    <div class="page-head">
+      <div>
+        <h2 class="page-title">知识库</h2>
+        <p class="page-sub">管理文档资产，为智能问答与讲解生成提供可靠依据</p>
+      </div>
+      <el-button type="primary" :icon="Plus" @click="createVisible = true">新建知识库</el-button>
+    </div>
+
     <div class="toolbar">
       <el-input
         v-model="query.keyword"
@@ -92,20 +100,23 @@ onActivated(fetchList)
         @keyup.enter="search"
         @clear="search"
       />
-      <el-button type="primary" :icon="Plus" @click="createVisible = true">新建知识库</el-button>
+      <span class="toolbar-count">共 {{ total }} 个知识库</span>
     </div>
 
-    <div v-loading="loading">
+    <div v-loading="loading" class="kb-grid-wrap">
       <el-empty v-if="!loading && list.length === 0" description="还没有知识库，点击右上角新建" />
-      <el-row :gutter="16">
-        <el-col v-for="kb in list" :key="kb.id" :xs="12" :sm="8" :md="6" :lg="6">
+      <el-row v-else :gutter="16">
+        <el-col v-for="kb in list" :key="kb.id" :xs="24" :sm="12" :md="8" :lg="6">
           <el-card class="kb-card" shadow="hover" @click="router.push(`/kbs/${kb.id}`)">
-            <div class="kb-name">{{ kb.name }}</div>
+            <div class="kb-card-head">
+              <span class="kb-icon">{{ (kb.name || 'K').slice(0, 1).toUpperCase() }}</span>
+              <span class="kb-name" :title="kb.name">{{ kb.name }}</span>
+            </div>
             <div class="kb-desc">{{ kb.description || '暂无描述' }}</div>
             <div class="kb-meta">
-              <el-tag size="small" type="info">{{ kb.docCount }} 篇文档</el-tag>
-              <el-tag size="small">{{ kb.sliceStrategy }}</el-tag>
-              <el-tag v-if="kb.visibility === 'TENANT'" size="small" type="warning">
+              <el-tag size="small" type="info" effect="plain">{{ kb.docCount }} 篇文档</el-tag>
+              <el-tag size="small" effect="plain">{{ kb.sliceStrategy }}</el-tag>
+              <el-tag v-if="kb.visibility === 'TENANT'" size="small" type="warning" effect="plain">
                 {{ kb.manageable ? '租户共享' : '他人共享·只读' }}
               </el-tag>
               <span v-if="kb.manageable" class="del-wrap" @click.stop>
@@ -154,35 +165,116 @@ onActivated(fetchList)
 .kb-list-page {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 24px 20px 32px;
+}
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.page-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  color: var(--wb-text);
+}
+.page-sub {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--wb-text-muted);
 }
 .toolbar {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  margin-bottom: 16px;
   gap: 12px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  box-shadow: var(--wb-shadow-xs);
 }
 .search-input {
   max-width: 320px;
 }
+.toolbar-count {
+  font-size: 12.5px;
+  color: var(--wb-text-muted);
+  white-space: nowrap;
+}
+.kb-grid-wrap {
+  min-height: 120px;
+}
 .kb-card {
+  position: relative;
   margin-bottom: 16px;
+  padding-top: 4px;
   cursor: pointer;
+  overflow: hidden;
+  border-radius: var(--wb-radius-lg);
+}
+.kb-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--wb-gradient);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.kb-card:hover {
+  transform: translateY(-2px);
+}
+.kb-card:hover::before {
+  opacity: 1;
+}
+.kb-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.kb-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--wb-primary-soft);
+  color: var(--wb-primary);
+  font-size: 14px;
+  font-weight: 700;
 }
 .kb-name {
+  font-size: 15px;
   font-weight: 600;
-  margin-bottom: 6px;
+  color: var(--wb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .kb-desc {
-  color: var(--el-text-color-secondary);
+  color: var(--wb-text-muted);
   font-size: 13px;
-  height: 38px;
+  line-height: 1.6;
+  height: 42px;
   overflow: hidden;
-  margin-bottom: 8px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  margin-bottom: 10px;
 }
 .kb-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .del-wrap {

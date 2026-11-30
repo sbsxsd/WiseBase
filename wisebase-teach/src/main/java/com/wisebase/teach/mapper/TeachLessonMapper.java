@@ -38,6 +38,12 @@ public interface TeachLessonMapper extends BaseMapper<TeachLesson> {
             + "AND status IN ('QUEUED','GENERATING','REVIEWING') AND deleted = 0")
     int markRendering(@Param("lessonId") Long lessonId, @Param("version") Integer version);
 
+    /** 路线课时自动链路：大纲就绪后免人工确认（OUTLINE_READY → CONFIRMED），幂等 CAS */
+    @Update("UPDATE teach_lesson SET status = 'CONFIRMED', update_time = NOW() "
+            + "WHERE id = #{lessonId} AND version = #{version} "
+            + "AND status = 'OUTLINE_READY' AND deleted = 0")
+    int confirmOutline(@Param("lessonId") Long lessonId, @Param("version") Integer version);
+
     /**
      * 渲染收口：写入终态与统计；仅 RENDERING 可收口，取消后返回 0。
      */

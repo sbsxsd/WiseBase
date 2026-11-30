@@ -17,6 +17,8 @@ public class SectionVO {
     private String objective;
     private String contentMd;
     private String contentHtml;
+    /** 速读档要点摘要（Markdown），未生成为 null */
+    private String summaryMd;
     private List<CitationVO> citations;
     private String error;
 }

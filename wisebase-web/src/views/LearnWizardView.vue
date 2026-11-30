@@ -116,13 +116,13 @@ async function submit() {
 .wizard-page {
   max-width: 720px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 24px 20px 32px;
 }
 .back-btn {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .wizard-card {
-  border-radius: 10px;
+  border-radius: var(--wb-radius-lg);
 }
 .card-head {
   display: flex;
@@ -130,8 +130,9 @@ async function submit() {
   gap: 10px;
 }
 .card-title {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--wb-text);
 }
 .source-alert {
   margin-bottom: 16px;

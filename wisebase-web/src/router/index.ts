@@ -27,6 +27,11 @@ const router = createRouter({
       component: () => import('@/views/GoalDetailView.vue')
     },
     {
+      path: '/learn/plans/:id',
+      name: 'learn-plan',
+      component: () => import('@/views/PlanDetailView.vue')
+    },
+    {
       path: '/learn/lessons/:id/outline',
       name: 'learn-lesson-outline',
       component: () => import('@/views/LessonOutlineView.vue')

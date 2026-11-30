@@ -129,6 +129,10 @@ onMounted(async () => {
   <div class="chat-page">
     <!-- 左栏：会话列表 -->
     <aside class="session-pane">
+      <div class="pane-head">
+        <span class="pane-title">会话</span>
+        <span class="pane-count">{{ store.sessions.length }}</span>
+      </div>
       <div class="new-session">
         <el-select v-model="selectedKbId" placeholder="选择知识库" size="default" class="kb-select">
           <el-option v-for="kb in kbs" :key="kb.id" :label="kb.name" :value="kb.id" />
@@ -220,19 +224,42 @@ onMounted(async () => {
 <style scoped>
 .chat-page {
   display: flex;
-  height: calc(100vh - 56px);
+  height: calc(100vh - var(--app-header-h));
   overflow: hidden;
 }
 .session-pane {
-  width: 280px;
+  width: 288px;
   flex: none;
-  border-right: 1px solid var(--el-border-color-light);
-  background: #fff;
   display: flex;
   flex-direction: column;
+  border-right: 1px solid var(--wb-border);
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(8px);
+}
+.pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 16px 8px;
+}
+.pane-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--wb-text);
+}
+.pane-count {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: var(--wb-primary-soft);
+  color: var(--wb-primary);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
 }
 .new-session {
-  padding: 12px;
+  padding: 4px 12px 12px;
   display: flex;
   gap: 8px;
   border-bottom: 1px solid var(--el-border-color-lighter);
@@ -246,19 +273,35 @@ onMounted(async () => {
   padding: 8px;
 }
 .session-item {
+  position: relative;
   padding: 10px 12px;
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   cursor: pointer;
   margin-bottom: 4px;
+  transition: background 0.16s ease, border-color 0.16s ease;
 }
 .session-item:hover {
   background: var(--el-fill-color-light);
 }
 .session-item.active {
-  background: var(--el-color-primary-light-9);
+  background: var(--wb-primary-soft);
+  border-color: var(--el-color-primary-light-8);
+}
+.session-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--wb-gradient);
 }
 .session-title {
   font-size: 14px;
+  font-weight: 500;
+  color: var(--wb-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -267,7 +310,7 @@ onMounted(async () => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  color: var(--el-text-color-secondary);
+  color: var(--wb-text-muted);
   font-size: 12px;
   margin-top: 4px;
 }
@@ -280,11 +323,11 @@ onMounted(async () => {
 .msg-list {
   flex: 1;
   overflow: auto;
-  padding: 20px 24px;
+  padding: 22px 26px;
 }
 .metrics {
   margin-top: 6px;
-  color: var(--el-text-color-secondary);
+  color: var(--wb-text-muted);
   font-size: 12px;
 }
 .rewrite-hint {
@@ -293,25 +336,34 @@ onMounted(async () => {
   display: inline-block;
   background: var(--el-color-warning-light-9);
   color: var(--el-color-warning-dark-2);
-  border-radius: 4px;
+  border-radius: 5px;
   font-size: 12px;
 }
 .input-bar {
   display: flex;
   gap: 12px;
-  padding: 12px 24px;
-  border-top: 1px solid var(--el-border-color-light);
+  margin: 0 24px 12px;
+  padding: 12px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-lg);
   background: #fff;
+  box-shadow: var(--wb-shadow-sm);
   align-items: flex-end;
+}
+.input-bar :deep(.el-textarea__inner) {
+  border-radius: 10px;
+  box-shadow: none;
+  padding: 8px 10px;
+  background: var(--el-fill-color-lighter);
 }
 .send-btn {
   height: 60px;
   width: 86px;
+  border-radius: 10px;
 }
 .session-hint {
-  padding: 4px 24px 8px;
-  color: var(--el-text-color-placeholder);
+  padding: 0 26px 12px;
+  color: var(--wb-text-muted);
   font-size: 12px;
-  background: #fff;
 }
 </style>

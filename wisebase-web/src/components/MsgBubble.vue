@@ -80,40 +80,49 @@ function onContentClick(e: MouseEvent) {
 <style scoped>
 .msg-row {
   display: flex;
-  gap: 10px;
-  margin-bottom: 16px;
+  gap: 12px;
+  margin-bottom: 18px;
 }
 .msg-row.user {
   flex-direction: row-reverse;
 }
 .avatar {
   flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  background: var(--el-color-primary);
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--wb-gradient);
   color: #fff;
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 600;
   display: flex;
   align-items: center;
   justify-content: center;
+  box-shadow: 0 4px 10px rgba(74, 108, 247, 0.25);
 }
 .avatar.user {
-  background: #67c23a;
+  background: linear-gradient(135deg, #35c07a 0%, #1f9d63 100%);
+  box-shadow: 0 4px 10px rgba(31, 157, 99, 0.22);
 }
 .bubble {
   max-width: 78%;
   background: #fff;
-  border-radius: 8px;
-  padding: 10px 14px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  border: 1px solid var(--wb-border);
+  border-radius: 4px 14px 14px 14px;
+  padding: 12px 16px;
+  box-shadow: var(--wb-shadow-xs);
   overflow-wrap: break-word;
 }
 .bubble.user {
-  background: var(--el-color-primary-light-8);
+  background: var(--wb-gradient);
+  border-color: transparent;
+  border-radius: 14px 4px 14px 14px;
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(74, 108, 247, 0.22);
 }
 .user-text {
   white-space: pre-wrap;
+  line-height: 1.7;
 }
 .typing {
   display: flex;
@@ -124,7 +133,7 @@ function onContentClick(e: MouseEvent) {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--el-text-color-secondary);
+  background: var(--wb-text-muted);
   animation: blink 1.2s infinite ease-in-out;
 }
 .dot:nth-child(2) {
@@ -141,15 +150,16 @@ function onContentClick(e: MouseEvent) {
 /* markdown 内容样式 */
 .md-body :deep(p) {
   margin: 0 0 8px;
-  line-height: 1.75;
+  line-height: 1.78;
 }
 .md-body :deep(p:last-child) {
   margin-bottom: 0;
 }
 .md-body :deep(pre.hljs) {
   background: #f6f8fa;
-  border-radius: 6px;
-  padding: 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  padding: 10px 12px;
   overflow: auto;
   font-size: 13px;
 }
