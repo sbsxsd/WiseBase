@@ -1,6 +1,7 @@
 package com.wisebase.common.web;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wisebase.common.auth.TokenBlacklistService;
 import com.wisebase.common.context.UserContext;
 import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
@@ -42,6 +43,12 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     private final JwtUtil jwtUtil;
 
+    /**
+     * JWT 登出黑名单（W8 收尾），可为 null——未引入 Redis 的模块降级为无黑名单模式，
+     * 行为与升级前一致（登出仅清 Cookie，token 到自然过期为止）。
+     */
+    private final TokenBlacklistService tokenBlacklist;
+
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws IOException {
         // 预检请求直接放行
@@ -57,6 +64,11 @@ public class AuthInterceptor implements HandlerInterceptor {
 
         try {
             UserContext.LoginUser loginUser = jwtUtil.parseToken(token);
+            // W8 收尾：登出黑名单校验——签名合法但已登出的 token 在此拒绝
+            if (tokenBlacklist != null && tokenBlacklist.isRevoked(token)) {
+                writeUnauthorized(response, ErrorCode.TOKEN_INVALID);
+                return false;
+            }
             UserContext.set(loginUser);
         } catch (BusinessException e) {
             writeUnauthorized(response, ErrorCode.TOKEN_INVALID);
@@ -116,7 +128,9 @@ public class AuthInterceptor implements HandlerInterceptor {
     }
 
     private void writeUnauthorized(HttpServletResponse response, ErrorCode errorCode) throws IOException {
-        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        // FORBIDDEN 是“已登录但角色不足”，HTTP 状态应为 403；否则前端会把权限问题误判成登录过期而跳登录页
+        response.setStatus(errorCode == ErrorCode.FORBIDDEN
+                ? HttpServletResponse.SC_FORBIDDEN : HttpServletResponse.SC_UNAUTHORIZED);
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
         response.getWriter().write(OBJECT_MAPPER.writeValueAsString(Result.fail(errorCode)));

@@ -1,3 +1,4 @@
 com.wisebase.common.config.CommonWebAutoConfiguration
 com.wisebase.common.config.WebAuthAutoConfiguration
+com.wisebase.common.config.TokenBlacklistAutoConfiguration
 com.wisebase.common.config.MybatisPlusAutoConfiguration

@@ -84,7 +84,7 @@ public class JwtUtil {
         }
     }
 
-    /** 获取 Token 剩余有效毫秒数，用于前端续期提示 */
+    /** 获取 Token 剩余有效毫秒数，用于前端续期提示与登出黑名单 TTL */
     public long getRemainingMillis(String token) {
         try {
             Claims claims = Jwts.parser().verifyWith(secretKey).build()
@@ -93,5 +93,16 @@ public class JwtUtil {
         } catch (Exception e) {
             return 0L;
         }
+    }
+
+    /**
+     * 解析 Token 的过期时间戳（毫秒），仅用于登出黑名单按剩余有效期设置 TTL。
+     * 与 {@link #getRemainingMillis(String)} 的区别：本方法可区分「签名合法」与「已过期」，
+     * 由调用方保证传入的 token 已通过 parseToken 校验。
+     */
+    public long getExpirationMillis(String token) {
+        Claims claims = Jwts.parser().verifyWith(secretKey).build()
+                .parseSignedClaims(token).getPayload();
+        return claims.getExpiration().getTime();
     }
 }

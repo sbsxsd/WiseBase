@@ -44,6 +44,16 @@
             <artifactId>lombok</artifactId>
             <optional>true</optional>
         </dependency>
+        <!--
+            StringRedisTemplate 仅用于 JWT 登出黑名单（W8 收尾）。
+            标记 optional，未引入 Redis 的模块由 TokenBlacklistAutoConfiguration
+            的 @ConditionalOnClass 跳过装配，AuthInterceptor 自动降级为无黑名单模式。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+            <optional>true</optional>
+        </dependency>
         <dependency>
             <groupId>io.jsonwebtoken</groupId>
             <artifactId>jjwt-api</artifactId>

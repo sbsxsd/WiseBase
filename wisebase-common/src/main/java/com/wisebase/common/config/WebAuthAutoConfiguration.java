@@ -1,5 +1,6 @@
 package com.wisebase.common.config;
 
+import com.wisebase.common.auth.TokenBlacklistService;
 import com.wisebase.common.util.JwtUtil;
 import com.wisebase.common.web.AuthInterceptor;
 import lombok.extern.slf4j.Slf4j;
@@ -65,8 +66,11 @@ public class WebAuthAutoConfiguration implements WebMvcConfigurer {
     }
 
     @Bean
-    public AuthInterceptor authInterceptor(JwtUtil jwtUtil) {
-        return new AuthInterceptor(jwtUtil);
+    public AuthInterceptor authInterceptor(JwtUtil jwtUtil,
+                                          ObjectProvider<TokenBlacklistService> blacklistProvider) {
+        // 未引入 Redis 的模块没有 TokenBlacklistService Bean， getObject() 返回 null，
+        // AuthInterceptor 以 null 降级为无黑名单模式（登出仅清 Cookie）
+        return new AuthInterceptor(jwtUtil, blacklistProvider.getIfAvailable());
     }
 
     @Override
