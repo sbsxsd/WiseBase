@@ -121,8 +121,8 @@ wisebase:
     port: 19530
     # Milvus 冷启动/端口代理较慢时，默认 0.8s 连接超时容易导致 kb 启动失败
     connect-timeout-ms: ${MILVUS_CONNECT_TIMEOUT_MS:10000}
-    # SDK 默认单次 RPC deadline 约 0.8s，集合加载/冷启动时需放宽
-    rpc-deadline-ms: ${MILVUS_RPC_DEADLINE_MS:30000}
+    # 注意：不要配置 RPC deadline —— SDK 2.4.5 在创建客户端时把 deadline 固化为绝对时间，
+    # 超过该时长后所有 RPC 都会 DEADLINE_EXCEEDED（详见 MilvusConfig 注释）
     collection: kb_chunk_vector
   # Elasticsearch（W3，连接复用 spring.elasticsearch.uris，这里只管索引名）
   es:

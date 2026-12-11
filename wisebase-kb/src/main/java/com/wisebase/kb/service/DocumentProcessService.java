@@ -11,6 +11,7 @@ import com.wisebase.kb.entity.KbChunk;
 import com.wisebase.kb.entity.KbDocument;
 import com.wisebase.kb.entity.KnowledgeBase;
 import com.wisebase.kb.enums.DocStatus;
+import com.wisebase.kb.exception.NonRetryableException;
 import com.wisebase.kb.mapper.KbChunkMapper;
 import com.wisebase.kb.mapper.KbDocumentMapper;
 import com.wisebase.kb.mapper.KnowledgeBaseMapper;
@@ -43,9 +44,9 @@ import java.util.List;
  *
  * <p>幂等说明：CAS 返回 0 行表示状态不符（重复投递/已推进/文档已删），stage 返回 false，
  * 消费者直接 ACK 丢弃——「运行态也在 CAS 白名单里」是重试场景的关键：
- * 失败后文档停留在本阶段状态，30s 后重试消息回来必须能再次进入。
+ * 失败后文档停留在本阶段状态，指数退避重试消息回来必须能再次进入。
  *
- * <p>stage 方法抛出的异常由消费者统一处理（自动重试 → 死信落 FAILED），
+ * <p>stage 方法抛出的异常由消费者统一处理（确定性失败跳过重试，其余自动重试 → 死信落 FAILED），
  * 方法内部只负责推进状态机与业务数据。
  */
 @Slf4j
@@ -91,16 +92,28 @@ public class DocumentProcessService {
                 List.of(DocStatus.UPLOADED.getValue(), DocStatus.PARSING.getValue())) == 0) {
             return false;
         }
-        String text;
+        // 下载与解析分开捕获（P2）：下载失败 = MinIO 抖动等瞬态故障，交由自动重试；
+        // 同一份字节流的 Tika 解析失败（损坏/加密/格式不支持）重跑必然同因，属确定性失败
+        byte[] raw;
         try (InputStream in = storageService.download(document.getObjectKey())) {
-            text = documentParser.parse(in);
+            raw = in.readAllBytes();
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException(ErrorCode.DOC_PARSE_FAILED, "读取文档失败：" + e.getMessage());
+            throw new BusinessException(ErrorCode.DOC_PARSE_FAILED, "下载文档失败：" + e.getMessage());
+        }
+        String text;
+        try {
+            text = documentParser.parse(new ByteArrayInputStream(raw));
+        } catch (NonRetryableException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new NonRetryableException("文档解析失败（可能格式不支持/文件损坏/已加密），自动重试无效："
+                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()), e);
         }
         if (text == null || text.isBlank()) {
-            throw new BusinessException(ErrorCode.DOC_PARSE_FAILED, "未从文档中解析出任何文本内容");
+            // P2 确定性失败：扫描件无文字层等场景重跑必然同因失败，跳过自动重试
+            throw new NonRetryableException("未从文档中解析出任何文本内容（可能是扫描件/纯图片，无文字层），自动重试无效");
         }
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         storageService.upload(derivedKey(document.getObjectKey()),
@@ -136,7 +149,8 @@ public class DocumentProcessService {
         List<TextChunk> chunks = sliceStrategyFactory.get(kb.getSliceStrategy())
                 .slice(text, kb.getSliceSize(), kb.getSliceOverlap());
         if (chunks.isEmpty()) {
-            throw new BusinessException(ErrorCode.DOC_SLICE_FAILED, "切片结果为空");
+            // P2 确定性失败：同一文本切片结果恒为空，重跑无效
+            throw new NonRetryableException("切片结果为空，自动重试无效");
         }
         if (chunks.size() > MAX_CHUNKS_PER_DOC) {
             log.warn("[管道] 切片数 {} 超过单文档上限 {}，已截断 docId={}（超出部分不参与向量化）",

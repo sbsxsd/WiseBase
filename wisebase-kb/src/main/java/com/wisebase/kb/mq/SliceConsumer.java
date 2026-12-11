@@ -2,6 +2,7 @@ package com.wisebase.kb.mq;
 
 import com.rabbitmq.client.Channel;
 import com.wisebase.kb.service.DocumentProcessService;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;
@@ -14,8 +15,9 @@ public class SliceConsumer extends AbstractStageConsumer {
 
     private final DocumentProcessService processService;
 
-    public SliceConsumer(DocumentProcessService processService, DocMessageSender sender) {
-        super(sender);
+    public SliceConsumer(DocumentProcessService processService, DocMessageSender sender,
+                         MeterRegistry meterRegistry) {
+        super(sender, meterRegistry);
         this.processService = processService;
     }
 

@@ -28,14 +28,17 @@ import org.springframework.context.annotation.Configuration;
  *            ──doc.slice──▶ kb.doc.slice  ──消费──▶ 发 doc.index
  *            ──doc.index──▶ kb.doc.index  ──消费──▶ COMPLETED
  *
- * 消费失败 → doc.{stage}.retry → 对应重试队列（TTL 30s）
+ * 消费失败 → doc.{stage}.retry → 对应重试队列（消息级 TTL 指数退避 30s→60s→120s，上限 5min）
  *          → 到期经 DLX(kb.doc.exchange) 按各队列固定 DLK 回到业务队列重试
+ * 确定性失败 → 跳过重试直接 doc.dead（P2）
  * 重试耗尽 → doc.dead → kb.doc.dlx → kb.doc.dlq → 死信消费者统一 markFailed 落库
  * </pre>
  *
  * <p>为什么每阶段一条重试队列：RabbitMQ 死信回路由只能用「队列级固定 DLK」或「消息原 routing key」。
  * 重试消息的原 routing key 是 doc.{stage}.retry，无法路由回业务队列，
  * 因此每阶段独立重试队列并显式声明 DLK，语义清晰且无需额外转发。
+ * 队列 TTL 设为重试延迟上限（5min），实际延迟用消息级 expiration 覆盖
+ * （两者取小者生效）；文档管道消息量小，消息级 TTL 的队头阻塞影响可忽略。
  *
  * <p>投递可靠性（W7）：开启 correlated publisher confirm + mandatory，
  * Broker 未确认或消息不可路由时由 {@link #publisherConfirmCustomizer} 补偿落 FAILED。
@@ -105,12 +108,12 @@ public class RabbitConfig {
                 .build();
     }
 
-    // ============ 延迟重试队列：TTL 到期经业务交换机按固定 DLK 回到各自业务队列 ============
+    // ============ 延迟重试队列：TTL 上限 5min，实际延迟由消息级 expiration 按次数指数退避 ============
 
     @Bean
     public Queue retryParseQueue() {
         return QueueBuilder.durable(QUEUE_RETRY_PARSE)
-                .ttl((int) mqProperties.getRetryIntervalMs())
+                .ttl((int) mqProperties.getRetryMaxIntervalMs())
                 .deadLetterExchange(EXCHANGE).deadLetterRoutingKey(RK_PARSE)
                 .build();
     }
@@ -118,7 +121,7 @@ public class RabbitConfig {
     @Bean
     public Queue retrySliceQueue() {
         return QueueBuilder.durable(QUEUE_RETRY_SLICE)
-                .ttl((int) mqProperties.getRetryIntervalMs())
+                .ttl((int) mqProperties.getRetryMaxIntervalMs())
                 .deadLetterExchange(EXCHANGE).deadLetterRoutingKey(RK_SLICE)
                 .build();
     }
@@ -126,7 +129,7 @@ public class RabbitConfig {
     @Bean
     public Queue retryIndexQueue() {
         return QueueBuilder.durable(QUEUE_RETRY_INDEX)
-                .ttl((int) mqProperties.getRetryIntervalMs())
+                .ttl((int) mqProperties.getRetryMaxIntervalMs())
                 .deadLetterExchange(EXCHANGE).deadLetterRoutingKey(RK_INDEX)
                 .build();
     }

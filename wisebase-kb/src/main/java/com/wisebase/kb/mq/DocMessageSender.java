@@ -37,15 +37,21 @@ public class DocMessageSender {
     }
 
     /**
-     * 失败重试：投递到对应阶段的延迟重试队列（TTL 到期后按该队列固定 DLK 回到业务队列）。
+     * 失败重试：投递到对应阶段的延迟重试队列，按已重试次数指数退避（P2）。
+     * 消息级 expiration 覆盖队列 TTL（两者取小者），实际延迟 = min(base×m^(n-1), cap)。
      *
      * @param stageRoutingKey 失败发生的业务阶段 routing key（doc.parse / doc.slice / doc.index）
      */
     public void sendRetry(String stageRoutingKey, DocMessage failed, String error) {
         DocMessage retryMsg = failed.nextRetry(error);
-        send(RabbitConfig.EXCHANGE, retryRoutingKey(stageRoutingKey), retryMsg, failed.docId());
+        long delayMs = retryDelayMs(retryMsg.retryCount());
+        send(RabbitConfig.EXCHANGE, retryRoutingKey(stageRoutingKey), retryMsg, failed.docId(),
+                message -> {
+                    message.getMessageProperties().setExpiration(String.valueOf(delayMs));
+                    return message;
+                });
         log.warn("[管道] 第 {} 次自动重试已排队 docId={}, stage={}, {}ms 后重跑, 原因={}",
-                retryMsg.retryCount(), failed.docId(), stageRoutingKey, mqProperties.getRetryIntervalMs(), error);
+                retryMsg.retryCount(), failed.docId(), stageRoutingKey, delayMs, error);
     }
 
     /** 重试耗尽：投递死信，由死信消费者统一落 FAILED */
@@ -74,13 +80,32 @@ public class DocMessageSender {
         return mqProperties.getMaxRetry();
     }
 
+    /**
+     * 第 n 次重试的延迟（毫秒）：base × multiplier^(n-1)，封顶 retryMaxIntervalMs。
+     * long 连乘避免 Math.pow 的浮点精度与溢出问题。package-private 以便单元测试。
+     */
+    long retryDelayMs(int attempt) {
+        long delay = mqProperties.getRetryIntervalMs();
+        for (int i = 1; i < attempt && delay < mqProperties.getRetryMaxIntervalMs(); i++) {
+            delay = Math.min(delay * (long) mqProperties.getRetryBackoffMultiplier(),
+                    mqProperties.getRetryMaxIntervalMs());
+        }
+        return Math.min(delay, mqProperties.getRetryMaxIntervalMs());
+    }
+
     /** 统一投递出口：写入 docId 消息头与 CorrelationData，供投递补偿回调使用 */
     private void send(String exchange, String routingKey, Object payload, Long docId) {
+        send(exchange, routingKey, payload, docId, null);
+    }
+
+    /** 带额外消息后处理的投递出口（重试路径用它写消息级 expiration） */
+    private void send(String exchange, String routingKey, Object payload, Long docId,
+                      org.springframework.amqp.core.MessagePostProcessor postProcessor) {
         String id = String.valueOf(docId);
         rabbitTemplate.convertAndSend(exchange, routingKey, payload,
                 message -> {
                     message.getMessageProperties().setHeader(RabbitConfig.HEADER_DOC_ID, id);
-                    return message;
+                    return postProcessor == null ? message : postProcessor.postProcessMessage(message);
                 },
                 new CorrelationData(id));
     }

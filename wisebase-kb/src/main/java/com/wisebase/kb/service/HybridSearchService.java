@@ -85,6 +85,7 @@ public class HybridSearchService {
     private final KbDocumentMapper documentMapper;
     private final RerankService rerankService;
     private final RerankProperties rerankProperties;
+    private final io.micrometer.core.instrument.MeterRegistry meterRegistry;
 
     public List<SearchHitVO> search(SearchRequest request) {
         Long tenantId = currentTenantId();
@@ -106,6 +107,23 @@ public class HybridSearchService {
     }
 
     private List<SearchHitVO> doSearch(SearchRequest request, Long tenantId) {
+        io.micrometer.core.instrument.Timer.Sample sample =
+                io.micrometer.core.instrument.Timer.start(meterRegistry);
+        String outcome = "success";
+        try {
+            return doSearchMeasured(request, tenantId);
+        } catch (RuntimeException e) {
+            outcome = "failure";
+            throw e;
+        } finally {
+            sample.stop(io.micrometer.core.instrument.Timer.builder("wisebase.kb.search.duration")
+                    .description("混合检索耗时（召回 + RRF + 精排）")
+                    .tag("outcome", outcome)
+                    .register(meterRegistry));
+        }
+    }
+
+    private List<SearchHitVO> doSearchMeasured(SearchRequest request, Long tenantId) {
         Long kbId = request.getKbId();
         int topK = request.topK();
         boolean rerankOn = rerankProperties.isEnabled();

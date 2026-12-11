@@ -22,10 +22,12 @@ public class MilvusConfig {
 
     @Bean
     public MilvusClientV2 milvusClient(MilvusProperties properties) {
+        // 不能设置 rpcDeadlineMs：SDK 2.4.5 在构造时对 blockingStub 调用一次 withDeadlineAfter，
+        // 得到的是“当前时间 + N ms”的绝对 deadline，客户端创建 N 秒后所有 RPC 都会以
+        // DEADLINE_EXCEEDED（deadline 早已过期）失败，必须保持 0（不设置 deadline）。
         ConnectConfig config = ConnectConfig.builder()
                 .uri("http://" + properties.getHost() + ":" + properties.getPort())
                 .connectTimeoutMs(properties.getConnectTimeoutMs())
-                .rpcDeadlineMs(properties.getRpcDeadlineMs())
                 .build();
         // Milvus SDK 的初始 Connect RPC 内部固定 1s deadline，冷启动时容易失败；
         // 这里做有限重试，避免 Docker 刚重启时 kb 直接启动失败。
