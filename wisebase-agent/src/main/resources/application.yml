@@ -49,10 +49,24 @@ mybatis-plus:
       logic-not-delete-value: 0
 
 wisebase:
+  # 每日简报：默认关闭（避免无配置时访问外部源、消耗 Token），
+  # 配置 feeds 并置 DIGEST_ENABLED=true 后每天 cron 时间生成；
+  # 首次上线可先保持关闭，用 ADMIN 的 /api/agent/digests/run 手工验证。
+  digest:
+    enabled: ${DIGEST_ENABLED:false}
+    cron: ${DIGEST_CRON:0 0 8 * * ?}
+    # 逗号分隔的 RSS/Atom 地址，如 https://example.com/feed.xml,https://example.com/atom.xml
+    feeds: ${DIGEST_FEEDS:}
+    max-items: ${DIGEST_MAX_ITEMS:20}
+    max-summary-chars: ${DIGEST_MAX_SUMMARY_CHARS:500}
+    tenant-id: ${DIGEST_TENANT_ID:1}
+    user-id: ${DIGEST_USER_ID:1}
+    # 素材入研究库的令牌，需与 kb 服务 WISEBASE_INTERNAL_TOKEN 一致
+    internal-token: ${WISEBASE_INTERNAL_TOKEN:wisebase-dev-internal-token}
   agent:
-    # kb 服务地址（kb_stats / kb_search 工具走 HTTP，透传用户 JWT）
+    # kb 服务发现名（kb_stats / kb_search 工具走 lb 负载均衡，透传用户 JWT）
     kb:
-      base-url: ${KB_BASE_URL:http://localhost:8082}
+      service-name: ${KB_SERVICE_NAME:wisebase-kb}
       connect-timeout-ms: ${KB_CONNECT_TIMEOUT_MS:2000}
       read-timeout-ms: ${KB_READ_TIMEOUT_MS:10000}
     # web_search 工具（Tavily）：key 为空 = 工具未启用，模型收到降级说明文本
