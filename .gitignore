@@ -25,11 +25,15 @@ dist/
 *.local
 *.tsbuildinfo
 
-# 本地配置（含密钥，勿提交）
+# 本地配置（含密钥，勿提交）；*.example 为模板，需入库
 **/application-local.yml
 **/application-*.local.yml
 .env
 .env.*
+!.env.example
+
+# Sentinel 运行期在工作目录落下的日志类（非仓库夹具）
+/com/
 
 # 系统
 .DS_Store

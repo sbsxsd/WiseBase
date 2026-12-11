@@ -1,0 +1,149 @@
+{
+    "root_group": {
+        "checks": {
+            "创建会话成功": {
+                "name": "创建会话成功",
+                "path": "::创建会话成功",
+                "id": "6877a192dd290dfdd3c0f6fb91506e23",
+                "passes": 2,
+                "fails": 0
+            },
+            "问答返回 200": {
+                "path": "::问答返回 200",
+                "id": "952d68d41a63531efad7733efce8bf7e",
+                "passes": 17,
+                "fails": 0,
+                "name": "问答返回 200"
+            },
+            "流式内容非空": {
+                "id": "d7ecf8200ea1cb9d196ef6742d620c17",
+                "passes": 17,
+                "fails": 0,
+                "name": "流式内容非空",
+                "path": "::流式内容非空"
+            }
+        },
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {}
+    },
+    "metrics": {
+        "http_req_waiting": {
+            "avg": 1207.5050217391304,
+            "p(50)": 1370.4059,
+            "p(95)": 2231.1320199999996,
+            "p(99)": 2439.2586260000003,
+            "max": 2490.1967
+        },
+        "checks": {
+            "passes": 36,
+            "fails": 0,
+            "value": 1
+        },
+        "data_received": {
+            "rate": 2822.0981778155247,
+            "count": 179776
+        },
+        "vus_max": {
+            "value": 2,
+            "min": 2,
+            "max": 2
+        },
+        "http_req_duration{expected_response:true}": {
+            "avg": 3916.2413782608696,
+            "p(50)": 4615.0402,
+            "p(95)": 7547.30492,
+            "p(99)": 8217.360062000002,
+            "max": 8405.3111
+        },
+        "data_sent": {
+            "rate": 162.78679080604192,
+            "count": 10370
+        },
+        "http_req_failed": {
+            "passes": 0,
+            "fails": 23,
+            "thresholds": {
+                "rate<0.05": false
+            },
+            "value": 0
+        },
+        "http_req_blocked": {
+            "avg": 1.6200652173913042,
+            "p(50)": 0,
+            "p(95)": 1.0505,
+            "p(99)": 27.656300000000037,
+            "max": 35.1605
+        },
+        "http_req_duration{name:chat_stream}": {
+            "avg": 5194.110464705882,
+            "p(50)": 4777.834,
+            "p(95)": 7721.852779999999,
+            "p(99)": 8268.619436,
+            "max": 8405.3111,
+            "thresholds": {
+                "p(95)<30000": false
+            }
+        },
+        "http_req_tls_handshaking": {
+            "p(50)": 0,
+            "p(95)": 0,
+            "p(99)": 0,
+            "max": 0,
+            "avg": 0
+        },
+        "http_req_sending": {
+            "p(99)": 0.5279,
+            "max": 0.5279,
+            "avg": 0.09156521739130434,
+            "p(50)": 0,
+            "p(95)": 0.52768
+        },
+        "http_req_duration": {
+            "p(50)": 4615.0402,
+            "p(95)": 7547.30492,
+            "p(99)": 8217.360062000002,
+            "max": 8405.3111,
+            "avg": 3916.2413782608696
+        },
+        "http_reqs": {
+            "count": 23,
+            "rate": 0.361050741421308
+        },
+        "vus": {
+            "value": 1,
+            "min": 1,
+            "max": 2
+        },
+        "http_req_receiving": {
+            "avg": 2708.6447913043476,
+            "p(50)": 3030.6542,
+            "p(95)": 5562.93026,
+            "p(99)": 5840.960056000001,
+            "max": 5915.1144
+        },
+        "iteration_duration": {
+            "p(50)": 6777.9801,
+            "p(95)": 9722.09232,
+            "p(99)": 10268.861984000001,
+            "max": 10405.5544,
+            "avg": 7290.226200000001
+        },
+        "iterations": {
+            "count": 17,
+            "rate": 0.26686359148531463
+        },
+        "http_req_connecting": {
+            "p(99)": 6.692224000000008,
+            "max": 8.4315,
+            "avg": 0.38944347826086956,
+            "p(50)": 0,
+            "p(95)": 0.4731299999999992
+        }
+    },
+    "setup_data": {
+        "kbId": 38,
+        "token": "eyJhbGciOiJIUzM4NCJ9.eyJzdWIiOiI2NiIsInVzZXJJZCI6NjYsInRlbmFudElkIjoxLCJ1c2VybmFtZSI6Imx0X2xvYWR0ZXN0Iiwicm9sZSI6IlVTRVIiLCJpYXQiOjE3OTY3OTk4ODUsImV4cCI6MTc5Njg0MzA4NX0.Z_fJghvVDexoPCE43pKbB3op58fu6BZRWpoinEfoIw89lgCt5RbyMhfeLSyMDwOW"
+    }
+}

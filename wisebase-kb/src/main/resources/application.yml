@@ -147,7 +147,8 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        # prometheus：指标抓取端点，仅容器内网可达（网关不路由 /actuator）
+        include: health,info,prometheus
   endpoint:
     health:
       # 开发期展示各组件明细（db/redis/minio 等）；生产建议改为 never

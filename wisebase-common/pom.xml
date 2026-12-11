@@ -24,6 +24,15 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
         <!--
+            可观测性：Prometheus 指标导出（/actuator/prometheus）。
+            放在 common 非 optional，所有依赖 common 的服务自动获得统一的指标能力，
+            避免逐个模块重复声明、新服务漏配。网关不依赖 common，需自行声明。
+        -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <!--
             MyBatis-Plus 仅用于 MybatisPlusAutoConfiguration（分页插件 + 字段自动填充）。
             标记 optional，使用方需自行引入；未引入 MP 的模块由 @ConditionalOnClass 跳过该配置。
         -->

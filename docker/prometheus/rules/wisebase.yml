@@ -1,0 +1,118 @@
+# ============================================================
+# WiseBase 告警规则（Prometheus 2.x 规则文件）
+# 指标来自各服务 /actuator/prometheus：
+#   http_server_requests_seconds_*       HTTP 请求（按 job/status）
+#   wisebase_llm_duration_seconds_*      LLM 调用（service/model/outcome）
+#   wisebase_kb_search_duration_seconds_* 混合检索（outcome）
+#   wisebase_kb_mq_consume_duration_seconds_* 文档管道各阶段消费（stage/outcome）
+#   hikaricp_connections_pending         JDBC 连接池排队
+#   jvm_memory_used_bytes / jvm_memory_max_bytes  堆内存
+# ============================================================
+groups:
+  - name: wisebase-availability
+    rules:
+      - alert: WiseBaseServiceDown
+        expr: up{job=~"wisebase-.*"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "服务不可达：{{ $labels.job }}"
+          description: "{{ $labels.instance }} 的 /actuator/prometheus 已连续 1 分钟抓取失败，进程可能已退出。"
+
+      - alert: WiseBaseHighHttpErrorRate
+        expr: |
+          sum by (job) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            /
+          sum by (job) (rate(http_server_requests_seconds_count[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "5xx 比例过高：{{ $labels.job }}"
+          description: "近 5 分钟 5xx 占比超过 5%，检查下游依赖（MySQL/Redis/MQ/Milvus/ES）与最近变更。"
+
+      - alert: WiseBaseHighHttpLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (job, le) (rate(http_server_requests_seconds_bucket[5m]))
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "接口 P95 超过 2s：{{ $labels.job }}"
+          description: "该服务近 5 分钟 HTTP P95 达到 {{ $value }}s，可能影响前端交互体验。"
+
+  - name: wisebase-ai
+    rules:
+      - alert: WiseBaseLlmFailureRate
+        expr: |
+          sum by (service) (rate(wisebase_llm_duration_seconds_count{outcome="failure"}[5m]))
+            /
+          sum by (service) (rate(wisebase_llm_duration_seconds_count[5m])) > 0.2
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "LLM 调用失败率过高：{{ $labels.service }}"
+          description: "近 5 分钟 LLM 失败率超过 20%，检查供应商可用性与 API Key 配额。"
+
+      - alert: WiseBaseLlmSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (service, le) (rate(wisebase_llm_duration_seconds_bucket[5m]))
+          ) > 30
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM 调用 P95 超过 30s：{{ $labels.service }}"
+          description: "流式回答已明显变慢，可考虑切换备用模型或降低生成长度。"
+
+      - alert: WiseBaseSearchSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(wisebase_kb_search_duration_seconds_bucket[5m]))
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "混合检索 P95 超过 2s"
+          description: "检索耗时升高，检查 Milvus / ES / Rerank 外呼是否超时（服务端已内置降级）。"
+
+      - alert: WiseBaseMqConsumeFailure
+        expr: |
+          sum by (stage) (rate(wisebase_kb_mq_consume_duration_seconds_count{outcome!="success"}[10m]))
+            /
+          sum by (stage) (rate(wisebase_kb_mq_consume_duration_seconds_count[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "文档管道失败率过高：{{ $labels.stage }}"
+          description: "该阶段近 10 分钟消费失败率超过 10%，可能触发重试队列堆积，检查日志中的阶段异常。"
+
+  - name: wisebase-resources
+    rules:
+      - alert: WiseBaseJvmHeapHigh
+        expr: |
+          sum by (job) (jvm_memory_used_bytes{area="heap"})
+            /
+          sum by (job) (jvm_memory_max_bytes{area="heap"}) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "堆内存占用超过 85%：{{ $labels.job }}"
+          description: "长时间高位易引发 Full GC，结合 GC 指标确认是否存在内存泄漏。"
+
+      - alert: WiseBaseJdbcPoolSaturated
+        expr: hikaricp_connections_pending{job=~"wisebase-.*"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "JDBC 连接池排队：{{ $labels.job }}"
+          description: "持续存在等待连接的请求，检查慢 SQL 或调大 maximum-pool-size。"

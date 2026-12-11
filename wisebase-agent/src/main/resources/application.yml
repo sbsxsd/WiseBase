@@ -98,6 +98,16 @@ wisebase:
       - /sse
       - /mcp/message
 
+management:
+  endpoints:
+    web:
+      exposure:
+        # prometheus：指标抓取端点，仅容器内网可达（网关不路由 /actuator）
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: always
+
 logging:
   level:
     com.wisebase: debug

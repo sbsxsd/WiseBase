@@ -4,10 +4,33 @@
 # 查看：docker compose -f docker/docker-compose.yml ps
 #
 # 说明：MySQL + Redis + RabbitMQ 为 M1 必需；Milvus/ES/MinIO 在 M1 第 2~3 周使用。
+# P1 微服务化起需额外启动 nacos（服务注册发现 + 网关路由依赖它）：
+#   docker compose -f docker/docker-compose.yml up -d mysql redis rabbitmq nacos
 # 内存紧张时可先只启动 mysql/redis/rabbitmq：
 #   docker compose -f docker/docker-compose.yml up -d mysql redis rabbitmq
 
 services:
+
+  # P1 微服务化：注册发现中心（standalone 单机模式，元数据存内嵌 Derby，无需额外建库）
+  nacos:
+    image: nacos/nacos-server:v2.4.3
+    container_name: wisebase-nacos
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      NACOS_AUTH_ENABLE: "false"   # 本地开发关闭鉴权；生产必须开启并配置认证
+      TZ: Asia/Shanghai
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+    ports:
+      - "8848:8848"   # OpenAPI / 控制台 http://localhost:8848/nacos（默认 nacos/nacos）
+      - "9848:9848"   # gRPC（客户端 2.x 必需，须与 8848 同端口偏移 +1000）
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:8848/nacos/v1/console/health/readiness | grep -q OK"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    networks: [wisebase-net]
 
   mysql:
     image: mysql:8.0

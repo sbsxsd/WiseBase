@@ -1,0 +1,416 @@
+# ============================================================
+# WiseBase 全栈编排：中间件 + 7 个后端 + 前端 Nginx
+#
+# 使用方式（在仓库根目录执行）：
+#   cp docker/.env.example docker/.env      # 填写密钥
+#   docker compose -f docker/compose-app.yml --env-file docker/.env up -d --build
+#
+# 说明：
+# - MySQL 容器化并映射 3307，避免与宿主机 3306 冲突；容器内仍为 3306
+# - 对外只暴露 web(80) 与 gateway(8080)，其余服务仅在内部网络可达
+# - 本文件与 docker/docker-compose.yml（仅中间件、开发用）不要同时运行，端口会冲突
+# ============================================================
+name: wisebase-app
+
+# ============ 所有后端共享的环境变量 ============
+x-backend-env: &backend-env
+  TZ: Asia/Shanghai
+  SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
+  # 各服务 yml 中的 datasource/redis 是 localhost，容器内必须用环境变量覆盖
+  SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/wisebase?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+  SPRING_DATASOURCE_USERNAME: root
+  SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+  SPRING_DATA_REDIS_HOST: redis
+  SPRING_DATA_REDIS_PORT: "6379"
+  NACOS_ADDR: nacos:8848
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-admin}
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-admin}
+  MINIO_ENDPOINT: http://minio:9000
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  MILVUS_HOST: milvus
+  ES_URIS: http://elasticsearch:9200
+  # 生产 profile 会校验以下密钥不得为仓库默认值
+  WISEBASE_AUTH_SECRET: ${WISEBASE_AUTH_SECRET:?请在 docker/.env 中设置 WISEBASE_AUTH_SECRET（32+ 字节随机串）}
+  WISEBASE_INTERNAL_TOKEN: ${WISEBASE_INTERNAL_TOKEN:?请在 docker/.env 中设置 WISEBASE_INTERNAL_TOKEN}
+  ADMIN_API_KEY_SECRET: ${ADMIN_API_KEY_SECRET:?请在 docker/.env 中设置 ADMIN_API_KEY_SECRET（32 字节）}
+  SILICONFLOW_API_KEY: ${SILICONFLOW_API_KEY:?请在 docker/.env 中设置 SILICONFLOW_API_KEY}
+  AI_BASE_URL: ${AI_BASE_URL:-https://api.siliconflow.cn}
+  TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+  JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=75.0 -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai}
+
+x-backend-build: &backend-build
+  context: ..
+  dockerfile: Dockerfile
+
+x-backend-healthcheck: &backend-healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 18
+  start_period: 60s
+
+services:
+
+  # ==================== 中间件 ====================
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      MYSQL_DATABASE: wisebase
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+      - --max_connections=500
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks: [wisebase-net]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [wisebase-net]
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-admin}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-admin}
+      TZ: Asia/Shanghai
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    networks: [wisebase-net]
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    networks: [wisebase-net]
+
+  milvus-etcd:
+    image: quay.io/coreos/etcd:v3.5.5
+    restart: unless-stopped
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    command: etcd -advertise-client-urls=http://127.0.0.1:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    volumes:
+      - etcd-data:/etcd
+    networks: [wisebase-net]
+
+  milvus:
+    image: milvusdb/milvus:v2.4.5
+    restart: unless-stopped
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: milvus-etcd:2379
+      MINIO_ADDRESS: minio:9000
+      TZ: Asia/Shanghai
+    ports:
+      - "19530:19530"
+      - "9091:9091"
+    volumes:
+      - milvus-data:/var/lib/milvus
+    depends_on:
+      milvus-etcd:
+        condition: service_started
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+    networks: [wisebase-net]
+
+  elasticsearch:
+    build:
+      context: ./es
+      dockerfile: Dockerfile
+    image: wisebase-es:8.13.4
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - TZ=Asia/Shanghai
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -q '\"status\"'"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+    networks: [wisebase-net]
+
+  nacos:
+    image: nacos/nacos-server:v2.4.3
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      NACOS_AUTH_ENABLE: "false"
+      TZ: Asia/Shanghai
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+    ports:
+      - "8848:8848"
+      - "9848:9848"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:8848/nacos/v1/console/health/readiness | grep -q OK"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    networks: [wisebase-net]
+
+  # ==================== 后端服务 ====================
+  auth:
+    build:
+      <<: *backend-build
+      args: { SERVICE: auth }
+    image: wisebase/auth:local
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      nacos: { condition: service_healthy }
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health >/dev/null || exit 1"]
+    networks: [wisebase-net]
+
+  kb:
+    build:
+      <<: *backend-build
+      args: { SERVICE: kb }
+    image: wisebase/kb:local
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      JAVA_OPTS: ${KB_JAVA_OPTS:--XX:MaxRAMPercentage=70.0 -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai}
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      minio: { condition: service_healthy }
+      milvus: { condition: service_healthy }
+      elasticsearch: { condition: service_healthy }
+      nacos: { condition: service_healthy }
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8082/actuator/health >/dev/null || exit 1"]
+    networks: [wisebase-net]
+
+  chat:
+    build:
+      <<: *backend-build
+      args: { SERVICE: chat }
+    image: wisebase/chat:local
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      nacos: { condition: service_healthy }
+      kb: { condition: service_healthy }
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/actuator/health >/dev/null || exit 1"]
+    networks: [wisebase-net]
+
+  agent:
+    build:
+      <<: *backend-build
+      args: { SERVICE: agent }
+    image: wisebase/agent:local
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      # 每日简报：默认关闭；配置 RSS/Atom 源并置 enabled=true 后每天 cron 生成
+      DIGEST_ENABLED: ${DIGEST_ENABLED:-false}
+      DIGEST_CRON: "${DIGEST_CRON:-0 0 8 * * ?}"
+      DIGEST_FEEDS: ${DIGEST_FEEDS:-}
+      DIGEST_MAX_ITEMS: ${DIGEST_MAX_ITEMS:-20}
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      nacos: { condition: service_healthy }
+      kb: { condition: service_healthy }
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8084/actuator/health >/dev/null || exit 1"]
+    networks: [wisebase-net]
+
+  teach:
+    build:
+      <<: *backend-build
+      args: { SERVICE: teach }
+    image: wisebase/teach:local
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      minio: { condition: service_healthy }
+      nacos: { condition: service_healthy }
+      kb: { condition: service_healthy }
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8085/actuator/health >/dev/null || exit 1"]
+    networks: [wisebase-net]
+
+  admin:
+    build:
+      <<: *backend-build
+      args: { SERVICE: admin }
+    image: wisebase/admin:local
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+    depends_on:
+      mysql: { condition: service_healthy }
+      nacos: { condition: service_healthy }
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8086/actuator/health >/dev/null || exit 1"]
+    networks: [wisebase-net]
+
+  gateway:
+    build:
+      <<: *backend-build
+      args: { SERVICE: gateway }
+    image: wisebase/gateway:local
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+    ports:
+      - "8080:8080"
+    depends_on:
+      nacos: { condition: service_healthy }
+      auth: { condition: service_started }
+      kb: { condition: service_started }
+      chat: { condition: service_started }
+      agent: { condition: service_started }
+      teach: { condition: service_started }
+      admin: { condition: service_started }
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health >/dev/null || exit 1"]
+    networks: [wisebase-net]
+
+  # ==================== 前端 ====================
+  web:
+    build:
+      context: ../wisebase-web
+      dockerfile: Dockerfile
+    image: wisebase/web:local
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      gateway: { condition: service_healthy }
+    networks: [wisebase-net]
+
+  # ==================== 可观测性 ====================
+  # Prometheus 抓取 7 个服务的 /actuator/prometheus（容器内网，不经网关暴露）
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    restart: unless-stopped
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks: [wisebase-net]
+
+  # Grafana：数据源与看板由 provisioning 自动加载（无需手工配置）
+  grafana:
+    image: grafana/grafana:11.2.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      prometheus: { condition: service_started }
+    networks: [wisebase-net]
+
+volumes:
+  mysql-data:
+  redis-data:
+  rabbitmq-data:
+  minio-data:
+  es-data:
+  etcd-data:
+  milvus-data:
+  prometheus-data:
+  grafana-data:
+
+networks:
+  wisebase-net:
+    driver: bridge

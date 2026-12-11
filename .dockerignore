@@ -1,0 +1,18 @@
+# 构建上下文瘦身：排除构建产物、依赖目录、日志与本地配置
+**/target/
+**/node_modules/
+**/dist/
+logs/
+testdata/
+docs/
+.git/
+.gitignore
+.idea/
+.vscode/
+*.iml
+*.md
+# 前端有独立 Dockerfile，不进入后端镜像构建上下文
+wisebase-web/
+# 部署编排与脚本不参与镜像构建
+docker/
+scripts/
