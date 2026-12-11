@@ -8,11 +8,14 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const showHeader = computed(() => route.path !== '/login')
+const isAdmin = computed(() => auth.user?.role === 'ADMIN')
 const activeMenu = computed(() => {
   if (route.path.startsWith('/kbs')) return '/kbs'
   if (route.path.startsWith('/chat')) return '/chat'
+  if (route.path.startsWith('/digest')) return '/digest'
   if (route.path.startsWith('/debug')) return '/debug'
   if (route.path.startsWith('/learn')) return '/learn'
+  if (route.path.startsWith('/admin')) return '/admin'
   return route.path
 })
 
@@ -45,7 +48,9 @@ function logout() {
         <el-menu-item index="/kbs">知识库</el-menu-item>
         <el-menu-item index="/learn">学习中心</el-menu-item>
         <el-menu-item index="/chat">智能问答</el-menu-item>
+        <el-menu-item index="/digest">每日简报</el-menu-item>
         <el-menu-item index="/debug">检索调试</el-menu-item>
+        <el-menu-item v-if="isAdmin" index="/admin">管理后台</el-menu-item>
       </el-menu>
       <div class="user-area">
         <span class="user-chip">

@@ -23,7 +23,8 @@ export default defineConfig({
       '/api/kb': 'http://localhost:8082',
       '/api/documents': 'http://localhost:8082',
       '/api/search': 'http://localhost:8082',
-      '/api/teach': 'http://localhost:8085'
+      '/api/teach': 'http://localhost:8085',
+      '/api/admin': 'http://localhost:8086'
     }
   }
 })

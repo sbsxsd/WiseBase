@@ -19,7 +19,7 @@
 | **M2-W6** | 检索调优：50 条评测集、BGE-Rerank 精排、语义切片、Query 改写、阈值兜底 | ✅ 已完成 |
 | **M2-W7** | SSE 前端可视化（Vite+Vue3+Element Plus）、文档状态轮询 | ✅ 已完成 |
 | **M2-W8** | 多租户加固：owner 隔离、RBAC/配额拦截、JWT secret 启动校验、Milvus doc_id/version + Embedding hash 缓存 + 三端对账 | ✅ 已完成（越权测试待跑） |
-| M3 | Function Calling、MCP Server、定时简报、上线部署、压测 | ⬜ 待开发 |
+| M3 | Function Calling、MCP Server、定时简报、上线部署、压测与容量基线 | ✅ 已完成 |
 
 > 完整设计与迭代计划见上级目录 `WiseBase项目设计文档.md`
 
@@ -451,9 +451,106 @@ mvn test -pl wisebase-kb -Dtest=SearchEvalRunner -Deval=true -Deval.tag=baseline
 > 注意：Milvus 集合 schema 变更（新增 doc_id 字段），服务启动时会自动检测旧 schema 并 drop 重建，
 > **存量向量会丢失**，需重新上传文档或执行对账任务按 MySQL/缓存补齐（推荐直接重传）。
 
-## 下一步（M3）
-1. 微服务边界固化为独立部署单元（网关、注册中心）
-2. W8 收尾：越权测试用例（双账号互访/改删/检索过滤验证）、JWT 黑名单登出、登录失败限制
-3. Token 真实计量（替换 TokenEstimator 估算）
-4. MQ 管道增强：确定性错误短路、指数退避（发布确认已完成）
-5. 管理后台：配额调整、模型配置表驱动（`model_config`）、用量报表
+## 容器化部署（全栈一键启动）
+
+目标机器只需 Docker（含 Compose v2），无需 JDK / Maven / Node。
+
+```bash
+# 1. 准备密钥（首次）
+cp docker/.env.example docker/.env
+# 编辑 docker/.env：至少修改 MYSQL_ROOT_PASSWORD / WISEBASE_AUTH_SECRET /
+# WISEBASE_INTERNAL_TOKEN / ADMIN_API_KEY_SECRET / SILICONFLOW_API_KEY
+
+# 2. 构建并启动（首次构建需下载 Maven/npm 依赖，耗时较长）
+docker compose -f docker/compose-app.yml --env-file docker/.env up -d --build
+
+# 3. 查看状态（等待全部 healthy）
+docker compose -f docker/compose-app.yml ps
+
+# 4. 访问
+#    前端入口      http://localhost
+#    网关/接口      http://localhost:8080/api/**
+#    Nacos 控制台   http://localhost:8848/nacos
+#    RabbitMQ       http://localhost:15672
+#    MinIO 控制台   http://localhost:9001
+```
+
+**对外端口**：仅 `web:80` 与 `gateway:8080`；其余服务只在 `wisebase-net` 内部可达。
+**MySQL**：容器内监听 3306，宿主机映射 `3307`（避免与本机 3306 冲突），首次启动由 auth 的 Flyway 自动建表。
+**前端入口**：Nginx 托管 `dist`，`/api` 统一反代到网关，浏览器不再直连各微服务。
+
+> 注意：
+> 1. 本文件与 `docker/docker-compose.yml`（仅中间件、开发用）**不要同时运行**，端口会冲突；
+> 2. 首次启动按 mysql/redis/rabbitmq/nacos → auth（建表）→ kb/chat/agent/teach/admin → gateway → web 的顺序等待健康检查；
+> 3. 从旧版本升级时，RabbitMQ 重试队列 TTL 已变更，需先删除存量 `kb.doc.{parse,slice,index}.retry` 队列再启动；
+> 4. `.env` 含密钥，禁止提交仓库；生产环境请使用真实的随机密钥。
+
+**CI**：`.github/workflows/ci.yml` 在 push / PR 时执行后端 `mvn verify`（单测 + Testcontainers 集成测试 + 打包）、
+前端 typecheck + build，并用 Buildx 验证 `gateway` / `kb` 镜像与前端镜像可构建（全量镜像构建留给发布流水线）。
+
+## 压测与容量基线
+
+压测脚本在 `scripts/loadtest/`（k6），全部经网关访问，同时覆盖 Sentinel、Nacos 路由与下游服务。
+结果摘要写入 `docs/perf/*.json`，可直接对比不同版本。
+
+```powershell
+# 前置：全栈已启动（docker compose -f docker/compose-app.yml up -d，或本地 7 个服务）
+powershell -ExecutionPolicy Bypass -File scripts\loadtest\run-loadtest.ps1                 # 全部场景
+powershell -ExecutionPolicy Bypass -File scripts\loadtest\run-loadtest.ps1 -Scenario read -Vus 50 -Hold 60s
+```
+
+| 场景 | 内容 | 指标 |
+|---|---|---|
+| `k6-read.js` | 知识库列表/详情、文档列表、混合检索 | `kb_list` / `kb_detail` / `doc_list` / `search` 耗时、RPS、错误率 |
+| `k6-ingest.js` | 上传 → MQ 解析/切片/向量化/索引 → 终态 | `upload_ms`（同步段）、`ingest_pipeline_ms`（端到端） |
+| `k6-chat.js` | RAG SSE 问答 | `chat_stream` 整条流耗时（含 LLM） |
+
+**实测基线**（2026-12-09，单机：7 个服务 JVM + Docker 中间件，压测客户端与网关同机，同一出口 IP）：
+
+| 场景 | 并发 | 吞吐 | P95 | 错误率 |
+|---|---|---|---|---|
+| 读链路 | 20 VU | 46.8 req/s | 整体 315ms / 检索 384ms | 0% |
+| 读链路 | 50 VU | 99.0 req/s | 整体 455ms / 检索 629ms | 0% |
+| 读链路 | 100 VU | 157.6 req/s | 整体 707ms / 检索 869ms | 0% |
+| 上传管道 | 2 VU × 3 | 6 篇 | 上传同步 265ms / 端到端 2.06s | 0% |
+| RAG 问答 | 2 VU | 0.36 次/s | 整条流 7.7s（p50 4.8s） | 0% |
+
+**结论**：
+
+1. 读链路在 100 并发、158 req/s 下仍零错误、P95 707ms，瓶颈在检索侧（向量+BM25+精排），网关与鉴权开销可忽略；
+2. 问答吞吐由 LLM 时延决定（单次 5s 量级），扩缩容应按「并发流数 × 配额」而非 CPU 估算；
+3. 网关默认按 IP 限流 50 QPS，20 VU 压测时即出现 30% 429——这是护栏按预期生效，
+   因此把阈值改为可配置（`GATEWAY_BIZ_IP_QPS` / `GATEWAY_AUTH_IP_QPS`），压测与容量评估时抬高护栏、生产按需收紧；
+4. 上传同步段稳定在 300ms 内，小文档端到端约 2s，主要成本是 Embedding 外呼。
+
+> 注意：问答场景会真实调用大模型并消耗 Token，默认 2 VU；做更大并发前先确认配额与预算。
+
+## 每日简报（M3）
+
+agent 服务每天定时把 RSS/Atom 源的资讯整理成一份中文简报：采集 → 素材入租户研究库（复用 teach 的
+`/api/internal/research/**` 管道，按 URL 幂等）→ LLM 汇总 → 落 `daily_digest`（Flyway V1 已建表，
+唯一键 `(kb_id, digest_date)` 保证一天一份）。
+
+```yaml
+# agent 服务 wisebase.digest.*（容器部署在 docker/.env 中配置 DIGEST_* 变量）
+wisebase:
+  digest:
+    enabled: true                 # 默认 false：定时任务不启用，避免无配置时外呼/耗 Token
+    cron: "0 0 8 * * ?"           # 每天 8:00
+    feeds:                        # RSS 2.0 / Atom 均可
+      - https://www.ruanyifeng.com/blog/atom.xml
+    max-items: 20                 # 单次参与生成的素材上限
+    tenant-id: 1                  # 素材入库与 Token 计量的租户/用户身份
+    user-id: 1
+```
+
+- **接口**：`GET /api/agent/digests/latest`（最新一份）、`GET /api/agent/digests?date=2026-12-10`（指定日期）、
+  `POST /api/agent/digests/run?force=true`（仅 ADMIN 手动生成/覆盖）
+- **前端**：导航「每日简报」（`/digest`），按日回看，Markdown 渲染正文与来源列表
+- **可靠性**：Redis 分布式锁防多实例重复生成（锁降级可用）、当天已生成则幂等跳过（force 才覆盖）、
+  Token 先原子预留后按 usage 校准（与问答计量一致）、单源失败跳过不阻塞
+
+## 下一步
+1. 检索质量迭代：评测集扩容（50 → 100+）、低分命中与超范围问题的误答率复盘
+2. 前端 E2E：Playwright 覆盖登录、上传、问答、教学四条主链路（当前 CI 仅有 typecheck + build）
+3. 告警通知：接入 Alertmanager（规则已就绪）与通知渠道；MySQL/MinIO 备份恢复演练

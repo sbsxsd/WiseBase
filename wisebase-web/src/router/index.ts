@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 
 /**
@@ -14,7 +15,14 @@ const router = createRouter({
     { path: '/kbs', name: 'kbs', component: () => import('@/views/KbListView.vue') },
     { path: '/kbs/:kbId', name: 'kb-detail', component: () => import('@/views/KbDetailView.vue') },
     { path: '/chat', name: 'chat', component: () => import('@/views/ChatView.vue') },
+    { path: '/digest', name: 'digest', component: () => import('@/views/DigestView.vue') },
     { path: '/debug', name: 'debug', component: () => import('@/views/DebugView.vue') },
+    {
+      path: '/admin',
+      name: 'admin',
+      component: () => import('@/views/AdminView.vue'),
+      meta: { requiresAdmin: true }
+    },
     { path: '/learn', name: 'learn-home', component: () => import('@/views/LearnHomeView.vue') },
     {
       path: '/learn/new',
@@ -59,6 +67,11 @@ router.beforeEach((to) => {
   // Cookie 过期时由首个接口的 401 统一兜底跳登录
   if (!auth.user) {
     return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  // 管理后台仅 ADMIN 可进入（后端 @RequireRole 兜底，此处避免普通用户看到空页面）
+  if (to.meta.requiresAdmin && auth.user.role !== 'ADMIN') {
+    ElMessage.warning('仅管理员可访问管理后台')
+    return { path: '/kbs' }
   }
   return true
 })
