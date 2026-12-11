@@ -5,15 +5,15 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * 检索相关配置（kb 服务地址 + W6 检索优化开关）
+ * 检索相关配置（kb 服务发现名 + W6 检索优化开关）
  */
 @Data
 @Component
 @ConfigurationProperties(prefix = "wisebase.search")
 public class SearchProperties {
 
-    /** kb 服务基础地址 */
-    private String baseUrl;
+    /** kb 服务在 Nacos 注册的服务名（lb 调用按服务名负载均衡，P1 微服务化） */
+    private String serviceName = "wisebase-kb";
 
     /** kb 检索调用连接超时（毫秒）：kb 不可达时快速失败，避免阻塞 chat 请求线程 */
     private int connectTimeoutMs = 2000;

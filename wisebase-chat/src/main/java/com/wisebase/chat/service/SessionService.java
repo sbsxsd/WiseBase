@@ -103,19 +103,14 @@ public class SessionService {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "feedback 仅支持 1(赞) 或 -1(踩)");
         }
         ChatMessage message = messageMapper.selectById(messageId);
-        if (message == null || !ChatMessage.ROLE_ASSISTANT.equals(message.getRole())) {
-            throw new BusinessException(ErrorCode.NOT_FOUND, "消息不存在或不可评价");
+        if (message == null || !ChatMessage.ROLE_ASSISTANT.equals(message.getRole())
+                || sessionMapper.selectById(message.getSessionId()) == null) {
+            throw new BusinessException(ErrorCode.SESSION_NOT_FOUND, "消息不存在或不可评价");
         }
-        sessionServiceOwn(message.getSessionId());
-        message.setFeedback(feedback);
-        messageMapper.updateById(message);
+        requireOwned(message.getSessionId());
+        messageMapper.update(null, Wrappers.<ChatMessage>lambdaUpdate()
+                .eq(ChatMessage::getId, messageId)
+                .set(ChatMessage::getFeedback, feedback));
         log.info("[反馈] messageId={}, feedback={}", messageId, feedback);
-    }
-
-    private void sessionServiceOwn(Long sessionId) {
-        ChatSession session = sessionMapper.selectById(sessionId);
-        if (session == null || !session.getUserId().equals(UserContext.getUserId())) {
-            throw new BusinessException(ErrorCode.SESSION_NOT_FOUND);
-        }
     }
 }

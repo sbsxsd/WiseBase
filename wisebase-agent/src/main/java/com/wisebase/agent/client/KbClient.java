@@ -2,7 +2,9 @@ package com.wisebase.agent.client;
 
 import com.wisebase.agent.config.AgentProperties;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.wisebase.common.web.TraceIdPropagationInterceptor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cloud.client.loadbalancer.DeferringLoadBalancerInterceptor;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -25,6 +27,9 @@ import java.util.Map;
  * 无法在工具方法内从当前线程取 Authorization 头。因此改为
  * <b>请求线程同步段捕获 authHeader → 作为参数传入工具 → 工具转发给本客户端</b>，
  * 鉴权透传机制本身不变（agent 与 kb 共用同一 JWT secret）。
+ *
+ * <p>服务发现（P1 微服务化）：{@link DeferringLoadBalancerInterceptor} +
+ * {@code http://{服务名}}，按 Nacos 实例负载均衡，kb 可水平扩容。
  */
 @Slf4j
 @Component
@@ -32,15 +37,19 @@ public class KbClient {
 
     private final RestClient restClient;
 
-    public KbClient(AgentProperties properties) {
+    public KbClient(DeferringLoadBalancerInterceptor lbInterceptor,
+                    TraceIdPropagationInterceptor traceIdInterceptor,
+                    AgentProperties properties) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(properties.getKb().getConnectTimeoutMs()))
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(Duration.ofMillis(properties.getKb().getReadTimeoutMs()));
         this.restClient = RestClient.builder()
+                .requestInterceptor(lbInterceptor)
+                .requestInterceptor(traceIdInterceptor)
                 .requestFactory(requestFactory)
-                .baseUrl(properties.getKb().getBaseUrl())
+                .baseUrl("http://" + properties.getKb().getServiceName())
                 .build();
     }
 

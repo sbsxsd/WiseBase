@@ -4,7 +4,9 @@ import com.wisebase.chat.config.SearchProperties;
 import com.wisebase.chat.dto.RefVO;
 import com.wisebase.common.exception.BusinessException;
 import com.wisebase.common.result.ErrorCode;
+import com.wisebase.common.web.TraceIdPropagationInterceptor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cloud.client.loadbalancer.DeferringLoadBalancerInterceptor;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -25,8 +27,12 @@ import java.util.Map;
 /**
  * kb 服务调用客户端：混合检索 + 知识库校验。
  *
+ * <p>服务发现（P1 微服务化）：注入 {@link DeferringLoadBalancerInterceptor} 作为请求拦截器，
+ * baseUrl 为 {@code http://{服务名}}，由 Spring Cloud LoadBalancer 按 Nacos 实例负载均衡——
+ * kb 可水平扩容，不再依赖硬编码地址。
+ *
  * <p>鉴权透传：从当前请求线程取 Authorization 头原样转发——chat 与 kb 共用同一 JWT secret，
- * kb 的鉴权拦截器验签后即可拿到用户/租户上下文，实现服务间身份传递（M2 引网关后此机制不变）。
+ * kb 的鉴权拦截器验签后即可拿到用户/租户上下文，实现服务间身份传递。
  * 因此检索调用必须发生在 HTTP 请求线程内（本项目同步管道满足）。
  */
 @Slf4j
@@ -35,16 +41,21 @@ public class KbSearchClient {
 
     private final RestClient restClient;
 
-    public KbSearchClient(SearchProperties properties) {
+    public KbSearchClient(DeferringLoadBalancerInterceptor lbInterceptor,
+                          TraceIdPropagationInterceptor traceIdInterceptor,
+                          SearchProperties properties) {
         // 显式设置连接/读取超时：RestClient 默认无超时，kb 挂起会把 chat 的请求线程逐个拖死
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(properties.getConnectTimeoutMs()))
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(Duration.ofMillis(properties.getReadTimeoutMs()));
+        // 用独立 Builder（不注入全局 Builder）：避免影响 Spring AI 等使用无限定符 RestClient.Builder 的组件
         this.restClient = RestClient.builder()
+                .requestInterceptor(lbInterceptor)
+                .requestInterceptor(traceIdInterceptor)
                 .requestFactory(requestFactory)
-                .baseUrl(properties.getBaseUrl())
+                .baseUrl("http://" + properties.getServiceName())
                 .build();
     }
 

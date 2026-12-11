@@ -1,0 +1,96 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: wisebase-gateway
+  cloud:
+    nacos:
+      discovery:
+        # 注册中心地址（docker compose 内 nacos；生产用 NACOS_ADDR 覆盖）
+        server-addr: ${NACOS_ADDR:localhost:8848}
+    gateway:
+      httpclient:
+        # 下游响应超时（网关 → 业务服务）：覆盖默认无超时，避免下游挂死拖垮网关线程
+        # 检索/LLM 调用量级 8s，SSE 首包也在该窗口内返回；生产可按实际压测调整
+        connect-timeout: 2000
+        response-timeout: 10s
+      routes:
+        # ===== 认证服务 =====
+        - id: auth
+          uri: lb://wisebase-auth
+          predicates:
+            - Path=/api/auth/**
+
+        # ===== 知识库服务（/api/search、/api/kb、/api/documents 三组前缀）
+        - id: kb
+          uri: lb://wisebase-kb
+          predicates:
+            - Path=/api/search/**,/api/kb/**,/api/documents/**
+
+        # ===== 对话服务（含 SSE 流式 /api/chat/stream，网关原生支持流式转发） =====
+        # response-timeout 是「两次读取之间的最大空闲时长」：SSE 首包/思考停顿超过全局 10s
+        # 会被网关断开，故三条含流式接口的路由单独放宽到 120s（单位毫秒）
+        - id: chat
+          uri: lb://wisebase-chat
+          metadata:
+            response-timeout: 120000
+          predicates:
+            - Path=/api/chat/**
+
+        # ===== Agent 服务（含 MCP 端点 /sse、/mcp/message，SSE 长连接） =====
+        - id: agent
+          uri: lb://wisebase-agent
+          metadata:
+            response-timeout: 120000
+          predicates:
+            - Path=/api/agent/**,/sse,/mcp/message
+
+        # ===== 教研服务（/api/teach/lessons/{id}/ask 为 SSE 流式） =====
+        - id: teach
+          uri: lb://wisebase-teach
+          metadata:
+            response-timeout: 120000
+          predicates:
+            - Path=/api/teach/**
+
+        # ===== 管理后台（仅 ADMIN，业务侧 @RequireRole 兜底校验） =====
+        - id: admin
+          uri: lb://wisebase-admin
+          predicates:
+            - Path=/api/admin/**
+
+      # 内网接口 /api/internal/** 不配置路由：仅限服务间直连/lb 调用，
+      # 外部无法通过网关触达（纵深防御，不依赖各服务自身鉴权）
+
+logging:
+  level:
+    com.wisebase: debug
+
+# 网关流控阈值（SentinelRulesConfig 读取）：默认值面向生产防刷，
+# 压测时用 GATEWAY_BIZ_IP_QPS 临时抬高以测出下游真实容量，无需改代码。
+wisebase:
+  gateway:
+    flow:
+      auth-ip-qps: ${GATEWAY_AUTH_IP_QPS:10}
+      biz-ip-qps: ${GATEWAY_BIZ_IP_QPS:50}
+
+# Sentinel（W9 网关防护）：默认规则由 SentinelRulesConfig 代码注册（重启不丢）；
+# dashboard 仅运行时动态调参用，可不部署——不配 transport.dashboard 即不连接
+sentinel:
+  transport:
+    # 本机 transport 端口（dashboard 与网关通信用），默认 8719
+    port: ${SENTINEL_TRANSPORT_PORT:8719}
+    # dashboard 地址（可选）：SENTINEL_DASHBOARD 未设置时不连接，纯本地规则生效
+    dashboard: ${SENTINEL_DASHBOARD:}
+  eager: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # prometheus：指标抓取端点，仅容器内网可达（网关不路由 /actuator）
+        include: health,info,gateway,prometheus
+  endpoint:
+    health:
+      show-details: always

@@ -25,7 +25,8 @@ public class TraceIdFilter extends OncePerRequestFilter implements Ordered {
     }
 
     public static final String TRACE_ID = "traceId";
-    private static final String HEADER_TRACE_ID = "X-Trace-Id";
+    /** 链路追踪请求头：网关与出站调用统一使用该名称 */
+    public static final String HEADER_TRACE_ID = "X-Trace-Id";
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)

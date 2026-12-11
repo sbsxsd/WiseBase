@@ -23,8 +23,8 @@ public class TeachProperties {
 
     @Data
     public static class Kb {
-        /** kb 服务基础地址 */
-        private String baseUrl = "http://localhost:8082";
+        /** kb 服务在 Nacos 注册的服务名（lb 调用按服务名负载均衡，P1 微服务化） */
+        private String serviceName = "wisebase-kb";
         /** 内部接口令牌（kb 需同步实现 /api/internal/**，生产用环境变量覆盖） */
         private String internalToken = "wisebase-dev-internal-token";
         private int connectTimeoutMs = 2000;

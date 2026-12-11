@@ -22,8 +22,8 @@ public class AgentProperties {
     @Data
     public static class Kb {
 
-        /** kb 服务基础地址 */
-        private String baseUrl = "http://localhost:8082";
+        /** kb 服务在 Nacos 注册的服务名（lb 调用按服务名负载均衡，P1 微服务化） */
+        private String serviceName = "wisebase-kb";
 
         /** 连接超时（毫秒）：kb 不可达时快速失败 */
         private int connectTimeoutMs = 2000;

@@ -4,6 +4,11 @@ server:
 spring:
   application:
     name: wisebase-agent
+  cloud:
+    nacos:
+      discovery:
+        # P1 微服务化：注册中心地址（生产用 NACOS_ADDR 覆盖）
+        server-addr: ${NACOS_ADDR:localhost:8848}
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://localhost:3306/wisebase?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true

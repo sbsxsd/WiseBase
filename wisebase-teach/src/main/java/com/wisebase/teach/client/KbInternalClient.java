@@ -1,8 +1,10 @@
 package com.wisebase.teach.client;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.wisebase.common.web.TraceIdPropagationInterceptor;
 import com.wisebase.teach.config.TeachProperties;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cloud.client.loadbalancer.DeferringLoadBalancerInterceptor;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -21,6 +23,10 @@ import java.util.Map;
  *
  * <p>P0 依赖 kb 侧后续补齐 {@code /api/internal/search}。接口不可用时降级为空结果，
  * 由生成链路使用模型通用知识并在文档中标注，不阻塞主流程。
+ *
+ * <p>服务发现（P1 微服务化）：{@link DeferringLoadBalancerInterceptor} +
+ * {@code http://{服务名}}，按 Nacos 实例负载均衡；/api/internal/** 不经网关暴露，
+ * 仅限服务间 lb 直调（纵深防御）。
  */
 @Slf4j
 @Component
@@ -29,16 +35,21 @@ public class KbInternalClient {
     private final RestClient restClient;
     private final TeachProperties properties;
 
-    public KbInternalClient(TeachProperties properties) {
+    public KbInternalClient(DeferringLoadBalancerInterceptor lbInterceptor,
+                            TraceIdPropagationInterceptor traceIdInterceptor,
+                            TeachProperties properties) {
         this.properties = properties;
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(properties.getKb().getConnectTimeoutMs()))
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(Duration.ofMillis(properties.getKb().getReadTimeoutMs()));
+        // 独立 Builder：AiConfig 中的 Builder 为单例且供 Spring AI 使用，不能在此追加拦截器
         this.restClient = RestClient.builder()
+                .requestInterceptor(lbInterceptor)
+                .requestInterceptor(traceIdInterceptor)
                 .requestFactory(factory)
-                .baseUrl(properties.getKb().getBaseUrl())
+                .baseUrl("http://" + properties.getKb().getServiceName())
                 .build();
     }
 

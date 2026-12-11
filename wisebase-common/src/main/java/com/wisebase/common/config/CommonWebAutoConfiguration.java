@@ -3,6 +3,7 @@ package com.wisebase.common.config;
 import com.wisebase.common.exception.GlobalExceptionHandler;
 import com.wisebase.common.web.ResponseResultAdvice;
 import com.wisebase.common.web.TraceIdFilter;
+import com.wisebase.common.web.TraceIdPropagationInterceptor;
 import com.wisebase.common.web.UserContextCleanupFilter;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -27,6 +28,13 @@ public class CommonWebAutoConfiguration {
     @ConditionalOnMissingBean
     public TraceIdFilter traceIdFilter() {
         return new TraceIdFilter();
+    }
+
+    /** 出站透传 traceId：服务间 RestClient 显式引用该 Bean 加入拦截器链 */
+    @Bean
+    @ConditionalOnMissingBean
+    public TraceIdPropagationInterceptor traceIdPropagationInterceptor() {
+        return new TraceIdPropagationInterceptor();
     }
 
     @Bean
