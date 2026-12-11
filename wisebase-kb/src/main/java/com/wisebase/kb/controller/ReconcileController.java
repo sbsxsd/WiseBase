@@ -39,7 +39,7 @@ public class ReconcileController {
         if (tenantId == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
-        ReconcileService.ReconcileReport report = reconcileService.reconcileTenant(tenantId);
+        ReconcileService.ReconcileReport report = reconcileService.reconcileTenantWithLock(tenantId);
         return Result.success(report);
     }
 }

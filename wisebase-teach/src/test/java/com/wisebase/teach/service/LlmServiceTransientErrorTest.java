@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class LlmServiceTransientErrorTest {
 
-    private final LlmService llmService = new LlmService(null, null, "test-model");
+    private final LlmService llmService = new LlmService(null, null, () -> "test-model");
 
     @Test
     void timeoutIsTransient() {

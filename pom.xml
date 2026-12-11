@@ -19,6 +19,7 @@
         <module>wisebase-agent</module>
         <module>wisebase-teach</module>
         <module>wisebase-gateway</module>
+        <module>wisebase-admin</module>
     </modules>
 
     <properties>
@@ -195,6 +196,31 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>3.2.5</version>
+                </plugin>
+                <!--
+                    集成测试（Testcontainers）：*IT 由 failsafe 执行，绑定在 verify 阶段。
+                    默认 mvn test 不跑（无需 Docker），CI/本地用 mvn verify 跑真实中间件验证。
+                -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <version>3.2.5</version>
+                    <configuration>
+                        <!--
+                            spring-boot:repackage 会把 target/classes 打成 BOOT-INF/classes 的 fat jar，
+                            failsafe 默认拿 repackage 后的主 artifact 当 classpath，导致测试期
+                            ClassNotFoundException。这里强制回退到原始 classes 目录。
+                        -->
+                        <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+                    </configuration>
+                    <executions>
+                        <execution>
+                            <goals>
+                                <goal>integration-test</goal>
+                                <goal>verify</goal>
+                            </goals>
+                        </execution>
+                    </executions>
                 </plugin>
                 <plugin>
                     <groupId>org.springframework.boot</groupId>

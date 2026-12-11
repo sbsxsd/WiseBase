@@ -42,7 +42,7 @@ class TeachLessonQaServiceTest {
 
     private final TeachLessonQaService service = new TeachLessonQaService(
             lessonService, lessonMapper, sectionMapper, messageMapper, citationMapper,
-            sourceMapper, chatClient, aiCallService, new RenderService(), redisTemplate, "test-model");
+            sourceMapper, chatClient, aiCallService, new RenderService(), redisTemplate, () -> "test-model");
 
     @Test
     void stripKeepsResolvedMarkersOnly() {

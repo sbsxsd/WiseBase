@@ -11,11 +11,14 @@ import com.wisebase.agent.tool.ToolNotifier;
 import com.wisebase.agent.tool.WebSearchTool;
 import com.wisebase.common.context.UserContext;
 import com.wisebase.common.exception.BusinessException;
+import com.wisebase.common.modelconfig.ModelNameSupplier;
 import com.wisebase.common.result.ErrorCode;
 import com.wisebase.common.util.TokenEstimator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.ai.chat.metadata.Usage;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -49,8 +52,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * </pre>
  *
  * <p>无状态设计（W9 范围）：不落库、无会话；Token 计量与 chat 对齐（S4 安全加固）——
- * 问答前按用户输入原子预留配额，流结束后按「输入+输出估算」补差校准。
- * 局限：tool_calls 多轮循环的中间消耗无法从流式 API 拿到 usage，计量偏低（差额即保护垫）。
+ * 问答前按用户输入原子预留配额，流结束后按真实 usage 校准（P1-2：streamUsage 开启，
+ * 末尾 chunk 携带 usage；未返回时回退估算）。
+ * 局限：tool_calls 多轮循环的中间轮次 usage 由 Spring AI 聚合程度视上游而定，
+ * 计量仍可能偏低（差额即保护垫）。
  */
 @Slf4j
 @Service
@@ -64,18 +69,17 @@ public class AgentChatService {
     private final TavilyClient tavilyClient;
     private final AgentProperties agentProperties;
     private final TenantQuotaMapper tenantQuotaMapper;
-    private final String modelName;
+    private final ModelNameSupplier modelNameSupplier;
 
     public AgentChatService(ChatClient chatClient, KbClient kbClient, TavilyClient tavilyClient,
                             AgentProperties agentProperties, TenantQuotaMapper tenantQuotaMapper,
-                            @Value("${spring.ai.openai.chat.options.model:deepseek-ai/DeepSeek-V3}")
-                            String modelName) {
+                            ModelNameSupplier modelNameSupplier) {
         this.chatClient = chatClient;
         this.kbClient = kbClient;
         this.tavilyClient = tavilyClient;
         this.agentProperties = agentProperties;
         this.tenantQuotaMapper = tenantQuotaMapper;
-        this.modelName = modelName;
+        this.modelNameSupplier = modelNameSupplier;
     }
 
     /**
@@ -101,6 +105,8 @@ public class AgentChatService {
         AtomicInteger toolCallCount = new AtomicInteger(0);
         // 计量只做一次：complete 与 error 回调互斥，但 dispose 场景可能重复触发，CAS 防重
         AtomicBoolean metered = new AtomicBoolean(false);
+        // P1-2 真实计量：流末尾 chunk 携带 usage（streamUsage 开启时），全程捕获
+        AtomicReference<Usage> usageRef = new AtomicReference<>();
 
         ToolNotifier notifier = (started, toolName, summary) -> {
             if (started) {
@@ -119,15 +125,24 @@ public class AgentChatService {
 
         try {
             streamRef.set(chatClient.prompt()
+                    .options(OpenAiChatOptions.builder().streamUsage(true).build())
                     .system(buildSystemPrompt(request.getKbId()))
                     .user(question)
                     .tools(new DateTimeTool(notifier),
                             new WebSearchTool(tavilyClient, agentProperties.getWebSearch(), notifier),
                             new KbTools(kbClient, authHeader, notifier))
                     .stream()
-                    .content()
+                    .chatResponse()
                     .subscribe(
-                            delta -> {
+                            resp -> {
+                                captureUsage(resp, usageRef);
+                                String delta = resp.getResult() == null
+                                        || resp.getResult().getOutput() == null
+                                        || resp.getResult().getOutput().getText() == null
+                                        ? "" : resp.getResult().getOutput().getText();
+                                if (delta.isEmpty()) {
+                                    return;
+                                }
                                 firstTokenAt.compareAndSet(0, System.currentTimeMillis());
                                 full.append(delta);
                                 sendEvent(emitter, "delta", Map.of("text", delta));
@@ -144,14 +159,15 @@ public class AgentChatService {
                                 emitter.complete();
                             },
                             () -> {
-                                // 流正常结束：按「问题 + 最终回答」校准实际用量（多轮循环中间消耗未计入）
+                                // 流正常结束：优先按真实 usage 校准（P1-2），上游未返回时回退估算
                                 if (metered.compareAndSet(false, true)) {
-                                    long actual = TokenEstimator.estimate(question) + TokenEstimator.estimate(full.toString());
+                                    long actual = realUsageTotal(usageRef.get(),
+                                            TokenEstimator.estimate(question) + TokenEstimator.estimate(full.toString()));
                                     adjustUsedToken(tenantId, actual - reservedTokens);
                                 }
                                 long latency = System.currentTimeMillis() - startAt;
                                 Map<String, Object> done = new HashMap<>();
-                                done.put("model", modelName);
+                                done.put("model", modelNameSupplier.currentModelName());
                                 done.put("toolCalls", toolCallCount.get());
                                 done.put("latencyMs", latency);
                                 if (firstTokenAt.get() > 0) {
@@ -251,6 +267,27 @@ public class AgentChatService {
 
     private void logMetering(Long tenantId, long reserved, String question, String action) {
         log.info("[Agent] Token 计量 tenantId={}, 预留={}（{}）, question={}", tenantId, reserved, action, question);
+    }
+
+    /** 捕获流式 chunk 中的真实 usage（通常只在最后一个 chunk 出现，取到即锁定） */
+    private void captureUsage(ChatResponse resp, AtomicReference<Usage> usageRef) {
+        if (resp == null || resp.getMetadata() == null || resp.getMetadata().getUsage() == null) {
+            return;
+        }
+        Usage usage = resp.getMetadata().getUsage();
+        if (usage.getPromptTokens() != null && usage.getCompletionTokens() != null
+                && usage.getPromptTokens() + usage.getCompletionTokens() > 0) {
+            usageRef.set(usage);
+        }
+    }
+
+    /** 真实 usage 总量；上游未返回时回退估算值（计量链路不中断） */
+    private long realUsageTotal(Usage usage, long fallback) {
+        if (usage == null || usage.getPromptTokens() == null || usage.getCompletionTokens() == null) {
+            return fallback;
+        }
+        long total = usage.getPromptTokens() + usage.getCompletionTokens();
+        return total > 0 ? total : fallback;
     }
 
     /**

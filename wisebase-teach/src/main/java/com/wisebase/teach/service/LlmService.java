@@ -1,9 +1,10 @@
 package com.wisebase.teach.service;
 
+import com.wisebase.common.modelconfig.ModelNameSupplier;
 import com.wisebase.common.util.TokenEstimator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.stereotype.Service;
 
 import com.wisebase.common.exception.BusinessException;
@@ -28,14 +29,14 @@ public class LlmService {
 
     private final ChatClient chatClient;
     private final AiCallService aiCallService;
-    private final String modelName;
+    private final ModelNameSupplier modelNameSupplier;
 
     public LlmService(ChatClient chatClient,
                       AiCallService aiCallService,
-                      @Value("${spring.ai.openai.chat.options.model:deepseek-ai/DeepSeek-V3}") String modelName) {
+                      ModelNameSupplier modelNameSupplier) {
         this.chatClient = chatClient;
         this.aiCallService = aiCallService;
-        this.modelName = modelName;
+        this.modelNameSupplier = modelNameSupplier;
     }
 
     public String complete(String scene, Long tenantId, Long jobId, Long lessonId,
@@ -45,16 +46,21 @@ public class LlmService {
         Exception lastError = null;
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             try {
-                String content = chatClient.prompt()
+                // P1-2 真实计量：取响应元数据中的 usage（OpenAI 兼容协议同步返回），
+                // 拿不到时回退估算，保证计量链路不因上游差异中断
+                org.springframework.ai.chat.model.ChatResponse response = chatClient.prompt()
                         .system(system)
                         .user(user)
                         .call()
-                        .content();
+                        .chatResponse();
+                String content = response == null ? null : response.getResult().getOutput().getText();
                 if (content == null || content.isBlank()) {
                     throw new IllegalStateException("模型返回空内容");
                 }
-                aiCallService.record(tenantId, jobId, null, lessonId, scene, modelName,
-                        promptTokens, TokenEstimator.estimate(content),
+                Integer[] usage = realUsage(response);
+                aiCallService.record(tenantId, jobId, null, lessonId, scene, modelNameSupplier.currentModelName(),
+                        usage[0] != null ? usage[0] : promptTokens,
+                        usage[1] != null ? usage[1] : TokenEstimator.estimate(content),
                         (int) (System.currentTimeMillis() - start), true, null);
                 return content;
             } catch (Exception e) {
@@ -67,11 +73,28 @@ public class LlmService {
                 break;
             }
         }
-        aiCallService.record(tenantId, jobId, null, lessonId, scene, modelName,
+        aiCallService.record(tenantId, jobId, null, lessonId, scene, modelNameSupplier.currentModelName(),
                 promptTokens, 0, (int) (System.currentTimeMillis() - start), false,
                 abbreviate(lastError == null ? null : lastError.getMessage()));
-        log.error("[teach-llm] 调用失败（含重试）scene={}, jobId={}", scene, jobId, lastError);
+        log.error("[teach-llm] 调用失败（含重试）scene={}, jobId={}", jobId, lastError);
         throw new BusinessException(ErrorCode.LLM_CALL_FAILED, GENERIC_ERROR);
+    }
+
+    /**
+     * 从响应元数据提取真实 [promptTokens, completionTokens]；缺失返回 [null, null]。
+     * package-private 以便单元测试。
+     */
+    Integer[] realUsage(org.springframework.ai.chat.model.ChatResponse response) {
+        try {
+            Usage usage = response.getMetadata() == null ? null : response.getMetadata().getUsage();
+            if (usage == null || usage.getPromptTokens() == null || usage.getCompletionTokens() == null
+                    || usage.getPromptTokens() + usage.getCompletionTokens() <= 0) {
+                return new Integer[]{null, null};
+            }
+            return new Integer[]{(int) usage.getPromptTokens(), (int) usage.getCompletionTokens()};
+        } catch (Exception e) {
+            return new Integer[]{null, null};
+        }
     }
 
     /**

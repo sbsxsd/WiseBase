@@ -89,6 +89,11 @@ wisebase:
     token: ${WISEBASE_INTERNAL_TOKEN:wisebase-dev-internal-token}
     # 严格模式：令牌为仓库公开默认值时拒绝启动；生产置 true
     strict: ${WISEBASE_INTERNAL_STRICT:false}
+  # 模型配置（管理后台 model_config 表）运行时生效：embedding/rerank 优先使用同主机的启用配置
+  model-config:
+    cache-seconds: ${MODEL_CONFIG_CACHE_SECONDS:30}
+    # 与管理后台一致的 AES 密钥，用于解密 model_config.api_key
+    api-key-secret: ${ADMIN_API_KEY_SECRET:wisebase-admin-api-key-secret-32b}
   minio:
     endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
     access-key: ${MINIO_ACCESS_KEY:minioadmin}

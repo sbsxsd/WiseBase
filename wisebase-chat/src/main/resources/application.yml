@@ -63,6 +63,11 @@ wisebase:
       - /api/chat/ping
       - /error
       - /actuator/**
+  # 模型配置（管理后台 model_config 表）运行时生效；修改后最多 cache-seconds 秒生效
+  model-config:
+    cache-seconds: ${MODEL_CONFIG_CACHE_SECONDS:30}
+    # 与管理后台一致的 AES 密钥，用于解密 model_config.api_key
+    api-key-secret: ${ADMIN_API_KEY_SECRET:wisebase-admin-api-key-secret-32b}
 
 logging:
   level:

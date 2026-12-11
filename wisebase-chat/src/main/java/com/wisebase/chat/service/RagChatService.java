@@ -12,11 +12,16 @@ import com.wisebase.chat.mapper.ChatMessageMapper;
 import com.wisebase.chat.mapper.TenantQuotaMapper;
 import com.wisebase.common.context.UserContext;
 import com.wisebase.common.exception.BusinessException;
+import com.wisebase.common.modelconfig.ModelConfigProvider;
+import com.wisebase.common.modelconfig.ModelConfigSnapshot;
 import com.wisebase.common.result.ErrorCode;
 import com.wisebase.common.util.TokenEstimator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.metadata.Usage;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.stereotype.Service;
 import org.springframework.http.MediaType;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -34,6 +39,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * RAG 问答核心（SSE 流式）：检索 Top5 → 组装 Prompt（引用标号 + 防幻觉）→ LLM 流式生成
@@ -49,7 +55,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * </pre>
  *
  * <p>多轮记忆：取最近 6 条（3 轮）消息直接拼入 Prompt，W6 做 Query 改写/指代消解。
- * 流式拿不到 usage，Token 数用 TokenEstimator 估算（W7 接真实计量）。
+ * P1-2 真实计量：流式开启 streamUsage，从最后一个 chunk 的 usage 元数据取真实
+ * prompt/completion tokens；上游未返回时回退 TokenEstimator 估算（计量不中断）。
  */
 @Slf4j
 @Service
@@ -84,6 +91,8 @@ public class RagChatService {
     private final ObjectMapper objectMapper;
     private final QueryRewriteService queryRewriteService;
     private final SearchProperties searchProperties;
+    private final ModelConfigProvider modelConfigProvider;
+    private final io.micrometer.core.instrument.MeterRegistry meterRegistry;
 
     /**
      * S3#31 落库专用线程池：流式完成回调运行在 Reactor/Netty 事件循环线程，
@@ -159,6 +168,8 @@ public class RagChatService {
 
         // 生成段起点：检索与引用推送已完成，latencyMs 只度量 LLM 流式生成耗时
         long startAt = System.currentTimeMillis();
+        // 记录本条回答实际使用的模型（管理后台可随时切换 model_config，落库需反映真实模型）
+        String modelName = resolveModelName();
         // S3#30：StringBuffer——delta 写在 Reactor 线程，onCompletion/onTimeout 在容器线程读，
         // StringBuilder 非线程安全，客户端断开并发时可能内容错乱甚至越界
         StringBuffer full = new StringBuffer();
@@ -166,10 +177,24 @@ public class RagChatService {
         AtomicBoolean persisted = new AtomicBoolean(false);
         // LLM 自身报错（区别于客户端断开）：该路径刻意不落 ASSISTANT 消息，供 onCompletion 分辨
         AtomicBoolean streamFailed = new AtomicBoolean(false);
+        // P1-2 真实计量：流末尾 chunk 携带 usage（streamUsage 开启时），全程捕获
+        AtomicReference<Usage> usageRef = new AtomicReference<>();
 
-        Disposable disposable = chatClient.prompt().user(prompt).stream().content()
+        Disposable disposable = chatClient.prompt()
+                .options(OpenAiChatOptions.builder().streamUsage(true).build())
+                .user(prompt)
+                .stream()
+                .chatResponse()
                 .subscribe(
-                        delta -> {
+                        resp -> {
+                            captureUsage(resp, usageRef);
+                            String delta = resp.getResult() == null
+                                    || resp.getResult().getOutput() == null
+                                    || resp.getResult().getOutput().getText() == null
+                                    ? "" : resp.getResult().getOutput().getText();
+                            if (delta.isEmpty()) {
+                                return;
+                            }
                             firstTokenAt.compareAndSet(0, System.currentTimeMillis());
                             full.append(delta);
                             sendEvent(emitter, "delta", Map.of("text", delta));
@@ -178,6 +203,7 @@ public class RagChatService {
                             // 流式段异常：不落 ASSISTANT 消息（USER 已在同步段落库并计数），可重新提问。
                             // 配额：LLM 已部分消耗，保留预留量按预估计费（防反复失败刷配额），不补差
                             streamFailed.set(true);
+                            recordLlmMetrics(startAt, modelName, "failure");
                             String msg = err.getMessage() == null
                                     ? err.getClass().getSimpleName() : err.getMessage();
                             sendEvent(emitter, "error", Map.of("message", msg));
@@ -186,12 +212,14 @@ public class RagChatService {
                         },
                         () -> {
                             // 流正常结束：S3#31 落库移出 Netty 事件循环线程，完成后补发 done 并结束连接
+                            recordLlmMetrics(startAt, modelName, "success");
                             if (persisted.compareAndSet(false, true)) {
                                 long firstToken = firstTokenAt.get();
+                                Usage usage = usageRef.get();
                                 persistExecutor.execute(() -> {
                                     ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg,
-                                            refs, full.toString(), startAt, firstToken, FALLBACK_MODEL, tenantId,
-                                            reservedTokens);
+                                            refs, full.toString(), startAt, firstToken, modelName, tenantId,
+                                            reservedTokens, usage);
                                     if (aiMsg != null) {
                                         sendEvent(emitter, "done", doneData(aiMsg));
                                     }
@@ -208,7 +236,7 @@ public class RagChatService {
             disposable.dispose();
             if (!streamFailed.get() && persisted.compareAndSet(false, true)) {
                 persistAssistant(session, sessionId, userMsg, refs, full.toString(),
-                        startAt, firstTokenAt.get(), FALLBACK_MODEL, tenantId, reservedTokens);
+                        startAt, firstTokenAt.get(), modelName, tenantId, reservedTokens, usageRef.get());
                 log.info("[流式问答] 连接提前断开，已落库已生成内容 sessionId={}, 输出{}字",
                         sessionId, full.length());
             }
@@ -216,10 +244,11 @@ public class RagChatService {
         emitter.onTimeout(() -> {
             // CHAT-04：超时先断开上游，停止继续生成（原实现未 dispose，LLM 会把剩余 Token 生成完）；
             // 此时 SSE 已超时，done 事件对客户端无意义，只落库保留已生成的部分回答
+            recordLlmMetrics(startAt, modelName, "timeout");
             disposable.dispose();
             if (persisted.compareAndSet(false, true)) {
                 persistAssistant(session, sessionId, userMsg, refs, full.toString(),
-                        startAt, firstTokenAt.get(), FALLBACK_MODEL, tenantId, reservedTokens);
+                        startAt, firstTokenAt.get(), modelName, tenantId, reservedTokens, usageRef.get());
             }
             emitter.complete();
         });
@@ -241,7 +270,7 @@ public class RagChatService {
         sendEvent(emitter, "delta", Map.of("text", answer));
         releaseReservation(tenantId, reservedTokens, "阈值兜底未调 LLM");
         ChatMessage aiMsg = persistAssistant(session, sessionId, userMsg, refs, answer,
-                startAt, System.currentTimeMillis(), NO_RELEVANCE_MODEL, tenantId, 0);
+                startAt, System.currentTimeMillis(), NO_RELEVANCE_MODEL, tenantId, 0, null);
         if (aiMsg != null) {
             sendEvent(emitter, "done", doneData(aiMsg));
         }
@@ -271,6 +300,25 @@ public class RagChatService {
                     "本月 Token 配额已用尽（已用 " + used + " / 配额 " + quota + "），请联系管理员调整配额");
         }
         return estimatedTokens;
+    }
+
+    /**
+     * LLM 流式调用指标：耗时从发起生成算到流结束，按模型与结果打标签。
+     * 指标属旁路逻辑，任何异常不得影响问答主流程。
+     */
+    private void recordLlmMetrics(long startAt, String modelName, String outcome) {
+        try {
+            io.micrometer.core.instrument.Timer.builder("wisebase.llm.duration")
+                    .description("LLM 流式调用耗时")
+                    .tag("service", "chat")
+                    .tag("model", modelName == null ? "unknown" : modelName)
+                    .tag("outcome", outcome)
+                    .register(meterRegistry)
+                    .record(Math.max(System.currentTimeMillis() - startAt, 0),
+                            java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            log.debug("[问答] 指标记录失败: {}", e.getMessage());
+        }
     }
 
     /** 释放预留（阈值兜底等未调 LLM 的路径），失败仅记录日志 */
@@ -309,6 +357,26 @@ public class RagChatService {
         }
     }
 
+    /** 本次回答使用的模型名：管理后台主模型优先，未配置时用 yml 默认值 */
+    private String resolveModelName() {
+        return modelConfigProvider.primary()
+                .map(ModelConfigSnapshot::modelName)
+                .filter(name -> name != null && !name.isBlank())
+                .orElse(FALLBACK_MODEL);
+    }
+
+    /** 捕获流式 chunk 中的真实 usage（通常只在最后一个 chunk 出现，取到即锁定） */
+    private void captureUsage(ChatResponse resp, AtomicReference<Usage> usageRef) {
+        if (resp == null || resp.getMetadata() == null || resp.getMetadata().getUsage() == null) {
+            return;
+        }
+        Usage usage = resp.getMetadata().getUsage();
+        if (usage.getPromptTokens() != null && usage.getCompletionTokens() != null
+                && usage.getPromptTokens() + usage.getCompletionTokens() > 0) {
+            usageRef.set(usage);
+        }
+    }
+
     /** done 事件数据（HashMap 允许 firstTokenMs 为 null——流未产出任何 Token 时） */
     private Map<String, Object> doneData(ChatMessage aiMsg) {
         Map<String, Object> done = new HashMap<>();
@@ -321,19 +389,26 @@ public class RagChatService {
         return done;
     }
 
-    /** 流结束/连接中断后落库 ASSISTANT 消息并更新会话，返回落库后的消息。
-     *  reservedTokens 为同步段原子预留量（0 = 未计量/兜底路径已另行释放），用于结束后补差校准 */
+    /**
+     * 流结束/连接中断后落库 ASSISTANT 消息并更新会话，返回落库后的消息。
+     *  reservedTokens 为同步段原子预留量（0 = 未计量/兜底路径已另行释放），用于结束后补差校准；
+     *  usage 为流式响应捕获的真实 token 用量（P1-2，null = 上游未返回，回退估算）。
+     */
     private ChatMessage persistAssistant(ChatSession session, Long sessionId, ChatMessage userMsg,
                                          List<RefVO> refs, String answer, long startAt, long firstTokenAt,
-                                         String model, Long tenantId, long reservedTokens) {
+                                         String model, Long tenantId, long reservedTokens, Usage usage) {
         try {
             long latency = System.currentTimeMillis() - startAt;
             Integer firstToken = firstTokenAt > 0 ? (int) (firstTokenAt - startAt) : null;
             String answerText = answer.isBlank() ? "（生成中断，无内容返回）" : answer;
+            Integer inputTokens = usage != null && usage.getPromptTokens() != null
+                    ? (int) usage.getPromptTokens()
+                    : TokenEstimator.estimate(buildPrompt(refs, recentHistory(sessionId), ""));
+            Integer outputTokens = usage != null && usage.getCompletionTokens() != null
+                    ? (int) usage.getCompletionTokens()
+                    : TokenEstimator.estimate(answerText);
             ChatMessage aiMsg = saveMessage(sessionId, ChatMessage.ROLE_ASSISTANT, answerText,
-                    toJson(refs), model,
-                    TokenEstimator.estimate(buildPrompt(refs, recentHistory(sessionId), "")),
-                    TokenEstimator.estimate(answerText), (int) latency, firstToken);
+                    toJson(refs), model, inputTokens, outputTokens, (int) latency, firstToken);
             // W8 Token 计量 + S4 补差模型：实际用量与预留量原子校准（仅 LLM 路径）
             reconcileTokenUsage(aiMsg, tenantId, reservedTokens);
             // S3#32：ASSISTANT 消息计数 +1（USER 的 +1 已在同步段落库时完成）

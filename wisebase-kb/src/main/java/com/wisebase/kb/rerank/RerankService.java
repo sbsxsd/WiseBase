@@ -2,10 +2,13 @@ package com.wisebase.kb.rerank;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wisebase.common.modelconfig.ModelConfigProvider;
+import com.wisebase.common.modelconfig.ModelConfigSnapshot;
 import com.wisebase.kb.config.RerankProperties;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -36,6 +39,7 @@ public class RerankService {
 
     private final RerankProperties properties;
     private final ObjectMapper objectMapper;
+    private final ModelConfigProvider modelConfigProvider;
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
@@ -60,11 +64,18 @@ public class RerankService {
                 "top_n", documents.size(),
                 "return_documents", false);
 
+        // 凭据优先取管理后台 model_config 中与 rerank 服务同主机的启用配置（后台改 Key 即时生效）
+        ModelConfigSnapshot runtimeConfig = modelConfigProvider.matchingHost(properties.getBaseUrl()).orElse(null);
+        String baseUrl = runtimeConfig != null && StringUtils.hasText(runtimeConfig.normalizedBaseUrl())
+                ? runtimeConfig.normalizedBaseUrl() : properties.getBaseUrl();
+        String apiKey = runtimeConfig != null && runtimeConfig.hasApiKey()
+                ? runtimeConfig.apiKey() : properties.getApiKey();
+
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(properties.getBaseUrl() + "/v1/rerank"))
+                .uri(URI.create(baseUrl + "/v1/rerank"))
                 .timeout(Duration.ofMillis(properties.getTimeoutMs()))
                 .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer " + properties.getApiKey())
+                .header("Authorization", "Bearer " + apiKey)
                 .POST(BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
 

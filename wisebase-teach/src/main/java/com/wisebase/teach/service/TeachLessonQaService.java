@@ -2,6 +2,7 @@ package com.wisebase.teach.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.wisebase.common.exception.BusinessException;
+import com.wisebase.common.modelconfig.ModelNameSupplier;
 import com.wisebase.common.result.ErrorCode;
 import com.wisebase.common.util.TokenEstimator;
 import com.wisebase.teach.dto.CitationVO;
@@ -23,7 +24,6 @@ import com.wisebase.teach.mapper.TeachSourceMapper;
 import com.wisebase.teach.util.JsonUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
@@ -101,7 +101,7 @@ public class TeachLessonQaService {
     private final AiCallService aiCallService;
     private final RenderService renderService;
     private final StringRedisTemplate redisTemplate;
-    private final String modelName;
+    private final ModelNameSupplier modelNameSupplier;
 
     public TeachLessonQaService(TeachLessonService lessonService,
                                 TeachLessonMapper lessonMapper,
@@ -113,8 +113,7 @@ public class TeachLessonQaService {
                                 AiCallService aiCallService,
                                 RenderService renderService,
                                 StringRedisTemplate redisTemplate,
-                                @Value("${spring.ai.openai.chat.options.model:deepseek-ai/DeepSeek-V3}")
-                                String modelName) {
+                                ModelNameSupplier modelNameSupplier) {
         this.lessonService = lessonService;
         this.lessonMapper = lessonMapper;
         this.sectionMapper = sectionMapper;
@@ -125,7 +124,7 @@ public class TeachLessonQaService {
         this.aiCallService = aiCallService;
         this.renderService = renderService;
         this.redisTemplate = redisTemplate;
-        this.modelName = modelName;
+        this.modelNameSupplier = modelNameSupplier;
     }
 
     /**
@@ -207,7 +206,7 @@ public class TeachLessonQaService {
                             sendEvent(emitter, "error", Map.of("message", "回答生成失败，请稍后重试"));
                             emitter.complete();
                             aiCallService.record(tenantId, null, null, lessonIdRef, QA_MODEL_SCENE,
-                                    modelName, TokenEstimator.estimate(prompt), 0,
+                                    modelNameSupplier.currentModelName(), TokenEstimator.estimate(prompt), 0,
                                     (int) (System.currentTimeMillis() - startAt), false, abbreviate(msg));
                             log.error("[teach-qa] 回答生成失败 lessonId={}", lessonIdRef, err);
                         },
@@ -666,12 +665,13 @@ public class TeachLessonQaService {
             message.setRole("ASSISTANT");
             message.setContent(answer);
             message.setRefs(JsonUtils.toJson(refs));
-            message.setModel(modelName);
+            message.setModel(modelNameSupplier.currentModelName());
             message.setTokenIn(TokenEstimator.estimate(prompt));
             message.setTokenOut(TokenEstimator.estimate(answer));
             message.setLatencyMs((int) (System.currentTimeMillis() - startAt));
             messageMapper.insert(message);
-            aiCallService.record(tenantId, null, null, lessonId, QA_MODEL_SCENE, modelName,
+            aiCallService.record(tenantId, null, null, lessonId, QA_MODEL_SCENE,
+                    modelNameSupplier.currentModelName(),
                     message.getTokenIn(), message.getTokenOut(), message.getLatencyMs(), true, null);
             return message;
         } catch (Exception e) {

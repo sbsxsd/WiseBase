@@ -1,6 +1,9 @@
 package com.wisebase.kb.reconcile;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.wisebase.common.exception.BusinessException;
+import com.wisebase.common.lock.RedisLock;
+import com.wisebase.common.result.ErrorCode;
 import com.wisebase.kb.embedding.EmbeddingCacheService;
 import com.wisebase.kb.embedding.EmbeddingService;
 import com.wisebase.kb.entity.KbChunk;
@@ -18,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -50,6 +54,15 @@ public class ReconcileService {
     @org.springframework.beans.factory.annotation.Value("${wisebase.reconcile.enabled:true}")
     private boolean scheduledEnabled;
 
+    /**
+     * 分布式锁：定时任务与手动触发共用同一把锁，任意时刻只允许一轮对账在执行。
+     * 多副本（--scale kb=2）下避免重复全量扫描与外呼 Embedding。
+     */
+    private static final String LOCK_KEY = "wisebase:lock:kb:reconcile";
+
+    /** TTL 取 2 小时：全量对账含 Embedding 外呼，耗时可观；进程崩溃时锁最多驻留 2 小时 */
+    private static final Duration LOCK_TTL = Duration.ofHours(2);
+
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final KbDocumentMapper documentMapper;
     private final KbChunkMapper chunkMapper;
@@ -58,6 +71,7 @@ public class ReconcileService {
     private final MinioStorageService storageService;
     private final EmbeddingCacheService embeddingCacheService;
     private final EmbeddingService embeddingService;
+    private final RedisLock redisLock;
 
     /** 对账结果摘要（手动触发接口返回 / 日志输出共用） */
     public record ReconcileReport(
@@ -79,12 +93,19 @@ public class ReconcileService {
         if (!scheduledEnabled) {
             return;
         }
+        String lockToken = redisLock.tryLock(LOCK_KEY, LOCK_TTL);
+        if (lockToken == null) {
+            log.info("[对账] 其他实例正在执行，本轮跳过");
+            return;
+        }
         try {
             ReconcileReport report = reconcileAll();
             log.info("[对账] 定时巡检完成: {}", report);
         } catch (Exception e) {
             // 定时任务异常不允许外抛（会中断调度线程的后续触发），记录后下次巡检重试
             log.error("[对账] 定时巡检失败", e);
+        } finally {
+            redisLock.unlock(LOCK_KEY, lockToken);
         }
     }
 
@@ -102,6 +123,23 @@ public class ReconcileService {
         List<KnowledgeBase> kbs = knowledgeBaseMapper.selectList(
                 Wrappers.<KnowledgeBase>lambdaQuery().eq(KnowledgeBase::getTenantId, tenantId));
         return reconcileKbs(kbs, tenantId);
+    }
+
+    /**
+     * 手动触发（单租户，供 ADMIN 接口调用）：与定时任务共用同一把锁。
+     * 抢不到说明已有对账在执行（可能是其他实例的定时任务），直接提示稍后再试，
+     * 避免两轮对账并发写 Milvus/ES 并重复外呼 Embedding。
+     */
+    public ReconcileReport reconcileTenantWithLock(Long tenantId) {
+        String lockToken = redisLock.tryLock(LOCK_KEY, LOCK_TTL);
+        if (lockToken == null) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "对账任务正在执行中，请稍后再试");
+        }
+        try {
+            return reconcileTenant(tenantId);
+        } finally {
+            redisLock.unlock(LOCK_KEY, lockToken);
+        }
     }
 
     private ReconcileReport reconcileKbs(List<KnowledgeBase> kbs, Long tenantId) {
