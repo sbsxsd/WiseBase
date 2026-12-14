@@ -1,0 +1,660 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "WiseBase kb 服务接口（知识库/文档/检索）",
+    "version": "1.0.0",
+    "description": "WiseBase 知识库服务的面向用户接口导出（供 Apipost 导入）。覆盖知识库 CRUD、文档上传与切片查看、混合检索、三端一致性对账。\n\n【鉴权】除健康检查 /api/kb/ping 外，所有接口需 JWT：请求头 Authorization: Bearer {token}（token 从 auth 服务登录/注册获取）；浏览器链路亦接受 HttpOnly Cookie wisebase_token。无 token 或 token 失效返回 HTTP 401 + code 401/1004；已登录但角色不足返回 HTTP 403 + code 403。\n\n【可见性三级语义】知识库按 owner/visibility 控制：PRIVATE 仅创建者可见可操作；TENANT 租户内所有用户可读（检索/详情/文档均可读），但改写删仅创建者或 ADMIN（响应中 manageable=true 表示可改删）；PUBLIC（跨租户公开）当前版本不支持——检索链路按 tenant_id 硬隔离。跨租户访问、访问他人 PRIVATE 库、访问内部研究库（kbType=RESEARCH）一律返回 code 1101 KB_NOT_FOUND（按\"不存在\"返回，避免探测他人数据存在性）。\n\n【文档上传】POST /api/kb/{kbId}/documents 走 multipart/form-data，字段名 file 必填；单文件上限 50MB（超限返回 HTTP 413 + code 413）；支持类型按扩展名识别：pdf / docx / md / txt / html / htm。\n\n【文档异步管道状态机】上传后经 RabbitMQ 异步处理，状态流转：UPLOADED → PARSING（Tika 解析）→ SLICING（切片落库）→ EMBEDDING（向量化）→ INDEXING（写入 Milvus/ES）→ COMPLETED（可被检索）/ FAILED（failReason 记录原因，可调 retry 接口重跑，自动重试 3 次后进死信）。列表接口用 status 参数过滤，前端应轮询状态直至终态。\n\n【对账接口】POST /api/kb/reconcile/run 为 ADMIN 专用（@RequireRole(\"ADMIN\")），只对当前登录用户所属租户执行巡检修复，返回 Milvus/ES/MinIO 修复摘要；系统每日凌晨 3 点另有定时全量巡检。\n\n【统一返回体】所有响应为 Result 结构 {code, message, data, traceId, timestamp, success}，code=200 表示成功。注意：jackson 配置 non_null，data 为 null 时该字段不输出（删除/重试等 Void 接口响应中没有 data 字段）；检索命中中 rerankScore 为 null 时同样不输出。绝大多数业务错误（KB_NOT_FOUND 1101、KB_NAME_EXISTS 1102、DOC_NOT_FOUND 1111、DOC_STATUS_ILLEGAL 1113、DOC_TYPE_UNSUPPORTED 1112、PARAM_ERROR 400、SEARCH_FAILED 1211、SERVICE_UNAVAILABLE 503 等）以 HTTP 200 + 非 200 code 返回；仅鉴权失败（401/403）、文件过大（413）、路径不存在（404）、系统异常（500）返回非 200 的 HTTP 状态码。\n\n【分页】列表接口响应为 PageResult：在 Result 基础上追加 total（总记录数）、pageNum（页码，从 1 起）、pageSize（每页条数）、pages（总页数）；查询参数 pageNum 缺省 1、pageSize 缺省 10 且上限 200。记录列表位于 data 数组字段。\n\n【未收录说明】InternalSearchController（/api/internal/search）与 InternalResearchController（/api/internal/research）为服务间内部接口，走 WISEBASE_INTERNAL_TOKEN 令牌鉴权而非用户 JWT，不属于面向用户的 Apipost 文档，故本文件未收录。\n\n【网关】网关统一入口为 http://localhost:8080/api/**，直连 kb 服务请用 http://localhost:8082。"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8082",
+      "description": "kb 服务本地（网关统一入口为 http://localhost:8080/api/**）"
+    }
+  ],
+  "tags": [
+    { "name": "健康检查" },
+    { "name": "知识库管理" },
+    { "name": "文档管理" },
+    { "name": "检索" },
+    { "name": "运维对账" }
+  ],
+  "paths": {
+    "/api/kb/ping": {
+      "get": {
+        "tags": ["健康检查"],
+        "summary": "模块健康检查（免鉴权）",
+        "description": "验证 kb 服务已启动、公共基建（JWT 拦截器白名单 / traceId / 统一返回体）已生效。唯一免鉴权接口。",
+        "responses": {
+          "200": {
+            "description": "服务存活",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "service": { "type": "string", "example": "wisebase-kb" },
+                        "status": { "type": "string", "example": "UP" }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765686600000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kb": {
+      "post": {
+        "tags": ["知识库管理"],
+        "summary": "创建知识库",
+        "description": "在当前登录用户所属租户下创建知识库，创建者为 owner。同租户内名称唯一，重复返回 code 1102 KB_NAME_EXISTS。\n\n切片参数（sliceStrategy/sliceSize/sliceOverlap）作为该库默认配置，作用于后续上传的文档；visibility 只能 PRIVATE 或 TENANT（默认 PRIVATE，见文档顶部三级可见性说明）。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string", "maxLength": 64, "description": "知识库名称，同租户内唯一", "example": "机器学习课程资料" },
+                  "description": { "type": "string", "maxLength": 512, "description": "知识库描述，可空", "example": "存放深度学习课件与论文笔记" },
+                  "sliceStrategy": { "type": "string", "enum": ["RECURSIVE", "FIXED", "SEMANTIC"], "default": "RECURSIVE", "description": "切片策略：RECURSIVE 递归分隔符切分（默认）/ FIXED 固定长度滑动窗口 / SEMANTIC 语义切片（暂不支持，选了会报错）" },
+                  "sliceSize": { "type": "integer", "minimum": 100, "maximum": 2000, "default": 512, "description": "切片长度（字符）" },
+                  "sliceOverlap": { "type": "integer", "minimum": 0, "maximum": 500, "default": 64, "description": "重叠长度（字符），需小于切片长度" },
+                  "visibility": { "type": "string", "enum": ["PRIVATE", "TENANT"], "default": "PRIVATE", "description": "可见性：PRIVATE 仅创建者 / TENANT 租户内可读；PUBLIC 本版本不支持" }
+                }
+              },
+              "example": {
+                "name": "机器学习课程资料",
+                "description": "存放深度学习课件与论文笔记",
+                "sliceStrategy": "RECURSIVE",
+                "sliceSize": 512,
+                "sliceOverlap": 64,
+                "visibility": "PRIVATE"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功（message=创建成功）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "创建成功" },
+                    "data": { "$comment": "KnowledgeBaseVO，结构同 GET /api/kb/{id} 的 data" },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765686600000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                },
+                "example": {
+                  "code": 200,
+                  "message": "创建成功",
+                  "data": {
+                    "id": 14,
+                    "name": "机器学习课程资料",
+                    "description": "存放深度学习课件与论文笔记",
+                    "embeddingModel": "BAAI/bge-m3",
+                    "sliceStrategy": "RECURSIVE",
+                    "sliceSize": 512,
+                    "sliceOverlap": 64,
+                    "visibility": "PRIVATE",
+                    "kbType": "USER",
+                    "ownerId": 3,
+                    "manageable": true,
+                    "docCount": 0,
+                    "createTime": "2026-12-14T10:30:00",
+                    "updateTime": "2026-12-14T10:30:00"
+                  },
+                  "traceId": "3f2a1b8c9d0e",
+                  "timestamp": 1765686600000,
+                  "success": true
+                }
+              }
+            }
+          },
+          "400": { "description": "HTTP 200 + code 400：参数校验失败（名称为空/超 64 字、描述超 512 字、visibility 取值非法、切片长度越界等），message 为具体原因" }
+        }
+      },
+      "get": {
+        "tags": ["知识库管理"],
+        "summary": "分页查询知识库",
+        "description": "分页返回当前租户内当前用户可见的知识库：本人创建的（含 PRIVATE）+ 租户内 TENANT 共享库；他人的 PRIVATE 库与内部研究库（kbType=RESEARCH）不出现在列表中。keyword 对名称/描述模糊匹配；visibility 可选 PRIVATE/TENANT 过滤。响应为 PageResult 结构（Result 基础上追加 total/pageNum/pageSize/pages，记录在 data 数组）。",
+        "parameters": [
+          { "name": "pageNum", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "default": 1 }, "description": "页码，从 1 开始", "example": 1 },
+          { "name": "pageSize", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 10 }, "description": "每页条数，上限 200", "example": 10 },
+          { "name": "keyword", "in": "query", "required": false, "schema": { "type": "string" }, "description": "名称/描述模糊匹配", "example": "机器学习" },
+          { "name": "visibility", "in": "query", "required": false, "schema": { "type": "string", "enum": ["PRIVATE", "TENANT"] }, "description": "可见性过滤", "example": "TENANT" }
+        ],
+        "responses": {
+          "200": {
+            "description": "分页结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "PageResult：Result + total/pageNum/pageSize/pages",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "array",
+                      "description": "当前页记录（KnowledgeBaseVO 数组）",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer", "format": "int64", "example": 14 },
+                          "name": { "type": "string", "example": "机器学习课程资料" },
+                          "description": { "type": "string", "example": "存放深度学习课件与论文笔记" },
+                          "embeddingModel": { "type": "string", "example": "BAAI/bge-m3" },
+                          "sliceStrategy": { "type": "string", "example": "RECURSIVE" },
+                          "sliceSize": { "type": "integer", "example": 512 },
+                          "sliceOverlap": { "type": "integer", "example": 64 },
+                          "visibility": { "type": "string", "example": "TENANT", "description": "PRIVATE / TENANT" },
+                          "kbType": { "type": "string", "example": "USER", "description": "USER 普通库 / RESEARCH 内部研究库（研究库不会出现在普通列表）" },
+                          "ownerId": { "type": "integer", "format": "int64", "example": 3, "description": "创建者用户 ID，前端据此区分\"我的/租户共享\"" },
+                          "manageable": { "type": "boolean", "example": false, "description": "当前用户是否可改删（创建者或 ADMIN）；只读的租户共享库为 false" },
+                          "docCount": { "type": "integer", "example": 5, "description": "库内文档数" },
+                          "createTime": { "type": "string", "example": "2026-12-14T10:30:00" },
+                          "updateTime": { "type": "string", "example": "2026-12-14T11:00:00" }
+                        }
+                      }
+                    },
+                    "total": { "type": "integer", "example": 23, "description": "总记录数" },
+                    "pageNum": { "type": "integer", "example": 1, "description": "当前页码，从 1 开始" },
+                    "pageSize": { "type": "integer", "example": 10, "description": "每页条数" },
+                    "pages": { "type": "integer", "example": 3, "description": "总页数" },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765686600000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "HTTP 200 + code 400：分页参数越界（pageNum<1 或 pageSize>200）" }
+        }
+      }
+    },
+    "/api/kb/{id}": {
+      "get": {
+        "tags": ["知识库管理"],
+        "summary": "知识库详情",
+        "description": "按 ID 获取知识库。可读规则：创建者本人（含 PRIVATE）或 TENANT 共享库的租户内用户。不存在 / 跨租户 / 他人 PRIVATE 库 / 内部研究库一律返回 code 1101 KB_NOT_FOUND（不区分\"不存在\"与\"无权访问\"）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "知识库 ID", "example": 14 }
+        ],
+        "responses": {
+          "200": {
+            "description": "详情（data 为 KnowledgeBaseVO，字段同分页接口的单条记录）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 14 },
+                        "name": { "type": "string", "example": "机器学习课程资料" },
+                        "description": { "type": "string", "example": "存放深度学习课件与论文笔记" },
+                        "embeddingModel": { "type": "string", "example": "BAAI/bge-m3" },
+                        "sliceStrategy": { "type": "string", "example": "RECURSIVE" },
+                        "sliceSize": { "type": "integer", "example": 512 },
+                        "sliceOverlap": { "type": "integer", "example": 64 },
+                        "visibility": { "type": "string", "example": "TENANT" },
+                        "kbType": { "type": "string", "example": "USER" },
+                        "ownerId": { "type": "integer", "format": "int64", "example": 3 },
+                        "manageable": { "type": "boolean", "example": true },
+                        "docCount": { "type": "integer", "example": 5 },
+                        "createTime": { "type": "string", "example": "2026-12-14T10:30:00" },
+                        "updateTime": { "type": "string", "example": "2026-12-14T11:00:00" }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765686600000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "HTTP 200 + code 1101 KB_NOT_FOUND：不存在、跨租户、他人 PRIVATE 库或内部研究库，一律按不存在返回" }
+        }
+      },
+      "put": {
+        "tags": ["知识库管理"],
+        "summary": "更新知识库",
+        "description": "仅创建者或 ADMIN 可更新（manageable=true），否则 code 1101。name 必填（其余字段可选，null 不更新）。注意：切片参数变更只影响后续上传的文档，历史文档需重建索引才会生效。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "知识库 ID", "example": 14 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string", "maxLength": 64, "description": "知识库名称，同租户内唯一", "example": "机器学习课程资料 v2" },
+                  "description": { "type": "string", "maxLength": 512, "description": "描述", "example": "更新后的描述" },
+                  "sliceStrategy": { "type": "string", "enum": ["RECURSIVE", "FIXED", "SEMANTIC"], "description": "切片策略" },
+                  "sliceSize": { "type": "integer", "minimum": 100, "maximum": 2000, "description": "切片长度（字符）" },
+                  "sliceOverlap": { "type": "integer", "minimum": 0, "maximum": 500, "description": "重叠长度（字符）" },
+                  "visibility": { "type": "string", "enum": ["PRIVATE", "TENANT"], "description": "可见性" }
+                }
+              },
+              "example": {
+                "name": "机器学习课程资料 v2",
+                "description": "更新后的描述",
+                "sliceSize": 800,
+                "sliceOverlap": 100,
+                "visibility": "TENANT"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新成功（message=更新成功，data 为更新后的 KnowledgeBaseVO）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "更新成功" },
+                    "data": { "$comment": "更新后的 KnowledgeBaseVO，字段同 GET /api/kb/{id}" },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765686600000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "HTTP 200 + code 400：参数校验失败；code 1102：新名称与同租户其他库重名" },
+          "404": { "description": "HTTP 200 + code 1101 KB_NOT_FOUND：不存在 / 跨租户 / 非创建者且非 ADMIN（改写删越权一律按不存在返回）" }
+        }
+      },
+      "delete": {
+        "tags": ["知识库管理"],
+        "summary": "删除知识库（软删除）",
+        "description": "仅创建者或 ADMIN 可删除（manageable=true）。软删除知识库并级联软删其下文档，同时清理 Milvus 向量 / ES 索引 / MinIO 对象。删除后不可恢复，越权一律 code 1101。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "知识库 ID", "example": 14 }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除成功（jackson non_null：data 为 null 不输出，响应中无 data 字段）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765686600000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                },
+                "example": {
+                  "code": 200,
+                  "message": "操作成功",
+                  "traceId": "3f2a1b8c9d0e",
+                  "timestamp": 1765686600000,
+                  "success": true
+                }
+              }
+            }
+          },
+          "404": { "description": "HTTP 200 + code 1101 KB_NOT_FOUND：不存在 / 跨租户 / 越权" }
+        }
+      }
+    },
+    "/api/kb/{kbId}/documents": {
+      "post": {
+        "tags": ["文档管理"],
+        "summary": "上传文档（multipart/form-data）并触发异步解析",
+        "description": "向指定知识库上传文档，落库后经 RabbitMQ 触发异步处理管道（UPLOADED → PARSING → SLICING → EMBEDDING → INDEXING → COMPLETED/FAILED）。请求为 multipart/form-data，字段名 file 必填。\n\n限制：单文件 ≤ 50MB（超限 HTTP 413 + code 413）；类型按扩展名识别，支持 pdf / docx / md / txt / html / htm，不支持返回 code 1112。目标知识库需当前用户可读（创建者或 TENANT 共享），否则 code 1101。上传成功仅代表排队成功，需轮询文档列表查看 status 直到 COMPLETED 才可被检索。",
+        "parameters": [
+          { "name": "kbId", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "目标知识库 ID", "example": 14 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file"],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "文档文件：pdf / docx / md / txt / html / htm，单文件 ≤ 50MB"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "上传成功（message=上传成功，data 为 DocumentVO）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "上传成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 101 },
+                        "kbId": { "type": "integer", "format": "int64", "example": 14 },
+                        "docName": { "type": "string", "example": "深度学习基础.pdf" },
+                        "docType": { "type": "string", "example": "PDF", "description": "PDF / DOCX / MD / TXT / HTML（按扩展名识别）" },
+                        "fileSize": { "type": "integer", "format": "int64", "example": 1048576, "description": "文件大小（字节）" },
+                        "status": { "type": "string", "example": "UPLOADED", "description": "处理状态：UPLOADED → PARSING → SLICING → EMBEDDING → INDEXING → COMPLETED/FAILED" },
+                        "failReason": { "type": "string", "nullable": true, "example": null, "description": "失败原因，仅 FAILED 时有值（non_null 下成功/处理中无此字段）" },
+                        "chunkCount": { "type": "integer", "example": 0, "description": "切片数量，处理完成后回填" },
+                        "retryCount": { "type": "integer", "example": 0, "description": "自动重试次数（上限 3）" },
+                        "createTime": { "type": "string", "example": "2026-12-14T10:35:00" },
+                        "updateTime": { "type": "string", "example": "2026-12-14T10:35:00" }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765686900000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "HTTP 200 + code 1112 DOC_TYPE_UNSUPPORTED：扩展名不支持（如 .exe/.zip）；code 1101：目标知识库不可读" },
+          "413": { "description": "文件超过 50MB（HTTP 状态 413 + code 413 REQUEST_TOO_LARGE）" }
+        }
+      },
+      "get": {
+        "tags": ["文档管理"],
+        "summary": "文档列表（分页，支持状态过滤与名称模糊查询）",
+        "description": "分页返回指定知识库下的文档。可读规则同知识库详情（创建者或 TENANT 共享库租户内可读，否则 code 1101）。status 用文档处理状态枚举过滤（UPLOADED/PARSING/SLICING/EMBEDDING/INDEXING/COMPLETED/FAILED）。响应为 PageResult 结构，前端建议轮询非终态文档直至 COMPLETED/FAILED。",
+        "parameters": [
+          { "name": "kbId", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "知识库 ID", "example": 14 },
+          { "name": "pageNum", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "default": 1 }, "description": "页码，从 1 开始", "example": 1 },
+          { "name": "pageSize", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 10 }, "description": "每页条数，上限 200", "example": 10 },
+          { "name": "keyword", "in": "query", "required": false, "schema": { "type": "string" }, "description": "文档名模糊匹配", "example": "深度学习" },
+          { "name": "status", "in": "query", "required": false, "schema": { "type": "string", "enum": ["UPLOADED", "PARSING", "SLICING", "EMBEDDING", "INDEXING", "COMPLETED", "FAILED"] }, "description": "处理状态过滤", "example": "COMPLETED" }
+        ],
+        "responses": {
+          "200": {
+            "description": "分页结果（PageResult：Result + total/pageNum/pageSize/pages，记录在 data 数组）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "array",
+                      "description": "当前页记录（DocumentVO 数组）",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer", "format": "int64", "example": 101 },
+                          "kbId": { "type": "integer", "format": "int64", "example": 14 },
+                          "docName": { "type": "string", "example": "深度学习基础.pdf" },
+                          "docType": { "type": "string", "example": "PDF" },
+                          "fileSize": { "type": "integer", "format": "int64", "example": 1048576 },
+                          "status": { "type": "string", "example": "COMPLETED", "description": "UPLOADED/PARSING/SLICING/EMBEDDING/INDEXING/COMPLETED/FAILED" },
+                          "failReason": { "type": "string", "nullable": true, "description": "失败原因，仅 FAILED 时输出（non_null）" },
+                          "chunkCount": { "type": "integer", "example": 42, "description": "切片数量" },
+                          "retryCount": { "type": "integer", "example": 0 },
+                          "createTime": { "type": "string", "example": "2026-12-14T10:35:00" },
+                          "updateTime": { "type": "string", "example": "2026-12-14T10:36:20" }
+                        }
+                      }
+                    },
+                    "total": { "type": "integer", "example": 5 },
+                    "pageNum": { "type": "integer", "example": 1 },
+                    "pageSize": { "type": "integer", "example": 10 },
+                    "pages": { "type": "integer", "example": 1 },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765687000000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "HTTP 200 + code 400：status 取值非法或分页参数越界；code 1101：知识库不可读" }
+        }
+      }
+    },
+    "/api/documents/{id}/chunks": {
+      "get": {
+        "tags": ["文档管理"],
+        "summary": "查看文档切片明细",
+        "description": "按 seq 顺序返回文档全部切片，用于验证切片效果（切片长度/重叠是否符合预期）。文档需属于当前用户可读的知识库，否则 code 1111 DOC_NOT_FOUND。建议在文档 COMPLETED 后调用。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "文档 ID", "example": 101 }
+        ],
+        "responses": {
+          "200": {
+            "description": "切片列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer", "format": "int64", "example": 5001, "description": "切片 ID（即检索命中中的 chunkId）" },
+                          "seq": { "type": "integer", "example": 0, "description": "切片序号，从 0 开始" },
+                          "content": { "type": "string", "example": "深度学习是机器学习的一个分支，它通过多层神经网络自动学习特征表示……" },
+                          "tokenCount": { "type": "integer", "example": 256, "description": "切片 token 数（Embedding 输入长度参考）" }
+                        }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765687100000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "HTTP 200 + code 1111 DOC_NOT_FOUND：文档不存在 / 跨租户 / 所属知识库不可读" }
+        }
+      }
+    },
+    "/api/documents/{id}/retry": {
+      "post": {
+        "tags": ["文档管理"],
+        "summary": "重试处理失败的文档",
+        "description": "仅 FAILED 状态的文档可重试（重新提交异步管道，从解析阶段重跑）；非 FAILED 状态调用返回 code 1113 DOC_STATUS_ILLEGAL。响应 message=已重新提交处理，data 为空（non_null 下无 data 字段）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "文档 ID", "example": 101 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已重新提交处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已重新提交处理" },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765687200000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "HTTP 200 + code 1113 DOC_STATUS_ILLEGAL：文档当前状态不是 FAILED；code 1111 DOC_NOT_FOUND：文档不存在或不可读" }
+        }
+      }
+    },
+    "/api/documents/{id}": {
+      "delete": {
+        "tags": ["文档管理"],
+        "summary": "删除文档",
+        "description": "软删文档记录 + 删切片 + 清理 Milvus 向量 / ES 索引 / MinIO 对象文件。文档需属于当前用户可改删的知识库，否则 code 1111。响应 data 为空（non_null 下无 data 字段）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "文档 ID", "example": 101 }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765687300000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "HTTP 200 + code 1111 DOC_NOT_FOUND：文档不存在 / 跨租户 / 所属知识库不可读" }
+        }
+      }
+    },
+    "/api/search": {
+      "post": {
+        "tags": ["检索"],
+        "summary": "混合检索（向量 + BM25 双路召回，RRF 融合排序）",
+        "description": "在指定知识库内做混合检索：向量召回（Milvus，BAAI/bge-m3）+ BM25 关键词召回（ES），RRF（倒数排名融合）合并排序，默认再经 Rerank 精排（BAAI/bge-reranker-v2-m3）输出 topK 条命中。\n\n响应 data 为 SearchHitVO 数组（按 score 降序）：content 为切片原文，docName 回表补全来源文档名；score 是 RRF 融合得分（多路排名倒数之和，仅用于排序展示，无绝对含义）；rerankScore 是精排语义相关度（0~1，有绝对含义，可做阈值兜底），精排关闭或超时降级时该字段不输出（non_null）。\n\n知识库可读规则同详情接口：创建者或 TENANT 共享库，否则 code 1101 KB_NOT_FOUND。仅 COMPLETED 的文档参与检索。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["kbId", "query"],
+                "properties": {
+                  "kbId": { "type": "integer", "format": "int64", "description": "目标知识库 ID（单库检索，不支持一次查多库）", "example": 14 },
+                  "query": { "type": "string", "maxLength": 512, "description": "检索内容，最长 512 字", "example": "什么是反向传播算法？" },
+                  "topK": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5, "description": "返回条数，缺省 5，超出范围自动截断到 1~20" }
+                }
+              },
+              "example": {
+                "kbId": 14,
+                "query": "什么是反向传播算法？",
+                "topK": 5
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "命中列表（RRF 融合分降序）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "array",
+                      "description": "SearchHitVO 数组：切片、分数、来源",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "chunkId": { "type": "integer", "format": "int64", "example": 5001, "description": "切片 ID（可用 GET /api/documents/{docId}/chunks 回查上下文）" },
+                          "docId": { "type": "integer", "format": "int64", "example": 101, "description": "所属文档 ID" },
+                          "docName": { "type": "string", "example": "深度学习基础.pdf", "description": "所属文档名（回表补全，便于前端展示来源）" },
+                          "seq": { "type": "integer", "example": 3, "description": "切片在文档内的序号" },
+                          "content": { "type": "string", "example": "反向传播（Backpropagation）是一种与梯度下降配合使用的算法，通过链式法则逐层计算损失函数对各层参数的梯度……" },
+                          "score": { "type": "number", "example": 0.0325, "description": "RRF 融合得分（多路排名倒数之和，仅用于排序展示，无绝对含义）" },
+                          "rerankScore": { "type": "number", "example": 0.9137, "description": "Rerank 精排语义相关度（0~1，有绝对含义）；精排关闭或降级时该字段不输出" }
+                        }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765687400000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "HTTP 200 + code 400：kbId/query 缺失或 query 超 512 字；code 1101 KB_NOT_FOUND：知识库不可读；code 1211 SEARCH_FAILED：检索链路异常（Milvus/ES 不可用等）" }
+        }
+      }
+    },
+    "/api/kb/reconcile/run": {
+      "post": {
+        "tags": ["运维对账"],
+        "summary": "手动触发一轮三端一致性对账（ADMIN 专用）",
+        "description": "巡检 Milvus / ES / MinIO 与 MySQL（权威数据）的一致性并自动修复：Milvus 孤儿向量删、缺失向量补（优先走内容 hash 缓存取向量，未命中才外呼 Embedding）；ES 孤儿文档删、缺失补写；MinIO 派生对象（.extracted.txt）孤儿直接删，原文孤儿仅告警不删（防误删，需人工确认）。\n\n权限：ADMIN 专用（@RequireRole(\"ADMIN\")），非 ADMIN 返回 HTTP 403 + code 403。只对当前登录用户所属租户执行；跨租户全量对账仅由系统定时任务（每日凌晨 3 点，wisebase.reconcile.cron 可调）触发。与定时任务共用分布式锁，任意时刻只允许一轮对账——抢不到锁返回 code 503 SERVICE_UNAVAILABLE（message=对账任务正在执行中，请稍后再试）。演示时可立即验证对账效果。",
+        "responses": {
+          "200": {
+            "description": "对账完成，返回修复摘要（ReconcileReport）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "milvusDeleted": { "type": "integer", "example": 2, "description": "Milvus：删除的孤儿向量数" },
+                        "milvusRepaired": { "type": "integer", "example": 1, "description": "Milvus：补齐的缺失向量数" },
+                        "esDeleted": { "type": "integer", "example": 0, "description": "ES：删除的孤儿文档数" },
+                        "esRepaired": { "type": "integer", "example": 0, "description": "ES：补齐的缺失文档数" },
+                        "minioDerivedDeleted": { "type": "integer", "example": 3, "description": "MinIO：删除的孤儿派生对象数（.extracted.txt）" },
+                        "minioOriginalOrphan": { "type": "integer", "example": 0, "description": "MinIO：原文孤儿对象数（仅告警计数，不自动删除）" }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "3f2a1b8c9d0e" },
+                    "timestamp": { "type": "integer", "example": 1765687500000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录 / token 失效（HTTP 401 + code 401 或 1004）" },
+          "403": { "description": "已登录但角色不是 ADMIN（HTTP 403 + code 403）" },
+          "503": { "description": "HTTP 200 + code 503 SERVICE_UNAVAILABLE：已有对账在执行（分布式锁占用），请稍后再试" }
+        }
+      }
+    }
+  }
+}

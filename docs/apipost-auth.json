@@ -1,0 +1,259 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "WiseBase auth 服务接口（认证与用户）",
+    "description": "auth 服务负责注册 / 登录 / 当前用户 / 登出，是全站唯一签发 JWT 的入口（网关统一入口为 http://localhost:8080/api/**，本文件直连服务本地 8081）。\n\n调用顺序：\n1. POST /api/auth/register 或 POST /api/auth/login（均免鉴权）→ 响应 data.token 为 JWT；同时服务端 Set-Cookie: wisebase_token（HttpOnly; SameSite=Lax，Max-Age 与 token 剩余秒数一致，前端无需持久化 token）。\n2. 调用任何受保护接口（含本服务 GET /api/auth/me、POST /api/auth/logout，以及 kb/agent 等其他服务）时携带请求头 Authorization: Bearer {token}；Authorization 头优先，未提供时回退 wisebase_token Cookie（浏览器同源 fetch 自动携带）。\n3. token 默认有效期 720 分钟（expiresIn 单位为秒）；过期 / 无效 / 已登出时返回 HTTP 401（body.code 为 401 或 1004），重新登录获取即可。\n4. POST /api/auth/logout 会将当前 token 按 SHA-256 摘要写入 Redis 黑名单（TTL 与剩余有效期对齐），所有服务共用的鉴权拦截器立即拒绝该 token；未引入 Redis 的部署降级为仅清 Cookie。\n\n错误码分段（body.code）：\n- 200 成功；400 参数错误；401 未登录；403 无权访问；404 资源不存在；405 方法不支持；413 文件过大；500 系统繁忙；503 服务不可用（通用 A0xxx 段）。\n- 10xx 用户/租户/鉴权（B1xxx 段，本服务核心）：1001 用户名或密码错误、1002 用户名已存在、1003 账号已被禁用、1004 登录凭证无效、1005 登录凭证已过期、1010 租户不存在或已停用、1014 该租户已存在无法直接注册加入、1321 请求过于频繁（注册限流每 IP 每小时 10 次、登录连续失败 5 次锁定 15 分钟）。\n- 11xx 知识库/文档、12xx 解析/切片/检索、13xx 模型/对话，由其他服务返回。\n\nHTTP 状态约定：业务异常（含参数校验失败、用户名已存在等）返回 HTTP 200 + body.code≠200；仅鉴权拦截器拒绝（HTTP 401/403）与 404/405/413/500 等系统级错误使用非 200 的 HTTP 状态码。\n\n响应统一为 {code, message, data, traceId, timestamp, success}：success=true 当且仅当 code=200；data 为 null 时（如登出）序列化会省略该字段；traceId 用于日志排查，反馈问题时请一并附上。",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8081",
+      "description": "auth 服务本地（网关统一入口为 http://localhost:8080/api/**）"
+    }
+  ],
+  "tags": [
+    { "name": "认证" },
+    { "name": "用户信息" }
+  ],
+  "paths": {
+    "/api/auth/register": {
+      "post": {
+        "tags": ["认证"],
+        "summary": "注册（免鉴权，成功即登录）",
+        "description": "免鉴权。校验通过后创建用户（密码 BCrypt 加密存储，角色固定 USER）并签发 JWT，效果等同登录成功：响应头 Set-Cookie: wisebase_token=...; HttpOnly; SameSite=Lax（本地 http 无 Secure，生产 https 由 wisebase.auth.cookie-secure 控制）。\n\n字段规则：\n- username：4~32 位，仅字母/数字/下划线（同租户内唯一）。\n- password：10~64 位，且 UTF-8 字节数 ≤72（BCrypt 只取前 72 字节，中文每字占 3 字节，超长静默截断故服务端强制校验）。旧用户 6~9 位口令仍可登录，仅约束新注册。\n- nickname：≤64，缺省取 username。\n- tenantName：≤64，为空归入默认租户（个人版）；传入时表示创建新租户——传入已存在的租户名会被拒绝（1014，不允许凭租户名直接加入，加入已有租户须走管理员邀请，防多租户隔离被绕过）。\n\n限流（SEC-10）：同一 IP 每小时最多注册 10 次，超限返回 1321。\n\n常见业务错误码（HTTP 200 + code≠200）：400 参数校验失败（多个字段错误以分号拼接）、1002 用户名已存在、1014 租户已存在无法直接注册加入、1321 注册过于频繁请 1 小时后再试、500 系统繁忙。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["username", "password"],
+                "properties": {
+                  "username": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^[a-zA-Z0-9_]+$", "example": "alice_wu", "description": "用户名：4~32 位，仅字母/数字/下划线" },
+                  "password": { "type": "string", "minLength": 10, "maxLength": 64, "example": "Str0ng!Passw0rd", "description": "密码：10~64 位且 UTF-8 字节 ≤72（中文每字 3 字节）" },
+                  "nickname": { "type": "string", "maxLength": 64, "example": "小吴", "description": "可选：昵称，缺省取 username" },
+                  "tenantName": { "type": "string", "maxLength": 64, "example": "WiseBase 研发组", "description": "可选：租户名称。为空归入默认租户（个人版）；传入已存在租户名报 1014，仅允许创建新租户" }
+                }
+              },
+              "example": {
+                "username": "alice_wu",
+                "password": "Str0ng!Passw0rd",
+                "nickname": "小吴",
+                "tenantName": null
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "注册成功，返回登录态（业务错误码见接口描述）",
+            "headers": {
+              "Set-Cookie": {
+                "description": "wisebase_token={JWT}; Path=/; Max-Age={剩余秒数}; HttpOnly; SameSite=Lax",
+                "schema": { "type": "string" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200, "description": "200 成功；1002 用户名已存在；1014 租户已存在；1321 注册限流；400 参数错误；500 系统繁忙" },
+                    "message": { "type": "string", "example": "注册成功" },
+                    "data": {
+                      "type": "object",
+                      "description": "LoginResponse：登录态（注册即登录）",
+                      "properties": {
+                        "token": { "type": "string", "example": "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOjEwMDEsInRlbmFudElkIjoxLCJyb2xlIjoiVVNFUiJ9.sig", "description": "JWT，后续请求放入 Authorization: Bearer {token}" },
+                        "expiresIn": { "type": "integer", "format": "int64", "example": 43200, "description": "token 有效期（秒），默认 720 分钟 = 43200 秒" },
+                        "userId": { "type": "integer", "format": "int64", "example": 1001 },
+                        "tenantId": { "type": "integer", "format": "int64", "example": 1, "description": "所属租户 ID" },
+                        "username": { "type": "string", "example": "alice_wu" },
+                        "nickname": { "type": "string", "example": "小吴" },
+                        "role": { "type": "string", "example": "USER", "description": "角色：ADMIN / USER，新注册固定 USER" }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "b8a1c2d3e4f56a70", "description": "链路追踪 ID" },
+                    "timestamp": { "type": "integer", "example": 1765000000000, "description": "服务端时间戳（毫秒）" },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "tags": ["认证"],
+        "summary": "登录（免鉴权）",
+        "description": "免鉴权。校验用户名密码（BCrypt）后签发 JWT，响应头 Set-Cookie: wisebase_token。\n\ntenantId 缺省使用默认租户（个人版 id=1）；租户不存在或已停用返回 1010。\n\n防爆破（SEC-11）：账号+IP 维度连续失败 5 次锁定 15 分钟，锁定期间返回 1321「登录失败次数过多，请 15 分钟后再试」；用户名不存在或密码错误统一返回 1001（不区分账号是否存在，不给攻击者探测信号）；密码正确但账号被禁用返回 1003。\n\n常见业务错误码（HTTP 200 + code≠200）：400 参数校验失败（用户名/密码为空）、1001 用户名或密码错误、1003 账号已被禁用、1010 租户不存在或已停用、1321 登录失败次数过多、500 系统繁忙。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["username", "password"],
+                "properties": {
+                  "username": { "type": "string", "example": "alice_wu", "description": "用户名" },
+                  "password": { "type": "string", "example": "Str0ng!Passw0rd", "description": "密码（明文传输，生产必须走 https）" },
+                  "tenantId": { "type": "integer", "format": "int64", "example": 1, "description": "可选：指定租户 id，缺省使用默认租户（个人版 id=1）" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登录成功，返回登录态（业务错误码见接口描述）",
+            "headers": {
+              "Set-Cookie": {
+                "description": "wisebase_token={JWT}; Path=/; Max-Age={剩余秒数}; HttpOnly; SameSite=Lax",
+                "schema": { "type": "string" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200, "description": "200 成功；1001 用户名或密码错误；1003 账号已被禁用；1010 租户不存在或已停用；1321 登录失败次数过多；400 参数错误；500 系统繁忙" },
+                    "message": { "type": "string", "example": "登录成功" },
+                    "data": {
+                      "type": "object",
+                      "description": "LoginResponse：登录态",
+                      "properties": {
+                        "token": { "type": "string", "example": "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOjEwMDEsInRlbmFudElkIjoxLCJyb2xlIjoiVVNFUiJ9.sig", "description": "JWT，后续请求放入 Authorization: Bearer {token}" },
+                        "expiresIn": { "type": "integer", "format": "int64", "example": 43200, "description": "token 有效期（秒）" },
+                        "userId": { "type": "integer", "format": "int64", "example": 1001 },
+                        "tenantId": { "type": "integer", "format": "int64", "example": 1 },
+                        "username": { "type": "string", "example": "alice_wu" },
+                        "nickname": { "type": "string", "example": "小吴" },
+                        "role": { "type": "string", "example": "USER", "description": "角色：ADMIN / USER" }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "b8a1c2d3e4f56a70", "description": "链路追踪 ID" },
+                    "timestamp": { "type": "integer", "example": 1765000000000, "description": "服务端时间戳（毫秒）" },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "tags": ["用户信息"],
+        "summary": "当前登录用户信息（需登录）",
+        "description": "需登录：Authorization: Bearer {token}（浏览器链路可省略，wisebase_token Cookie 自动携带）。返回当前用户信息（BCrypt 密码字段不返回）。\n\n常见业务错误码（HTTP 200 + code≠200）：1003 账号已被禁用——已签发 token 的用户被禁用后 /me 立即拒绝，前端按登录失效处理；401 用户不存在（登录态异常，如用户被物理删除）。\n\n鉴权拦截器拒绝时返回 HTTP 401 + Result：code 401（未携带 token）或 1004（token 无效/已过期/已登出拉黑）。",
+        "responses": {
+          "200": {
+            "description": "查询成功（业务错误码见接口描述）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200, "description": "200 成功；1003 账号已被禁用；401 用户不存在" },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "description": "User 实体（password 恒为空，序列化时省略）",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 1001 },
+                        "tenantId": { "type": "integer", "format": "int64", "example": 1, "description": "所属租户" },
+                        "username": { "type": "string", "example": "alice_wu" },
+                        "nickname": { "type": "string", "example": "小吴" },
+                        "role": { "type": "string", "example": "USER", "description": "角色：ADMIN / USER" },
+                        "status": { "type": "integer", "example": 1, "description": "状态：1 启用 0 禁用（禁用后登录与 /me 均拒绝）" },
+                        "createTime": { "type": "string", "example": "2026-12-01T09:30:00", "description": "创建时间（ISO-8601）" },
+                        "updateTime": { "type": "string", "example": "2026-12-14T08:00:00", "description": "更新时间（ISO-8601）" },
+                        "deleted": { "type": "integer", "example": 0, "description": "逻辑删除标记：0 未删除 1 已删除" }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "b8a1c2d3e4f56a70", "description": "链路追踪 ID" },
+                    "timestamp": { "type": "integer", "example": 1765000000000, "description": "服务端时间戳（毫秒）" },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或 token 失效：未携带 token 时 code=401（未登录或登录已过期）；token 无效/过期/已登出时 code=1004（登录凭证无效）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 401 },
+                    "message": { "type": "string", "example": "未登录或登录已过期" },
+                    "data": { "nullable": true, "description": "失败时无业务数据（non_null 序列化下省略）" },
+                    "traceId": { "type": "string", "example": "b8a1c2d3e4f56a70" },
+                    "timestamp": { "type": "integer", "example": 1765000000000 },
+                    "success": { "type": "boolean", "example": false }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": ["认证"],
+        "summary": "退出登录（需登录，token 拉黑）",
+        "description": "需登录：Authorization: Bearer {token}（或 wisebase_token Cookie）。将当前 token 按 SHA-256 摘要写入 Redis 黑名单，TTL 与 token 剩余有效期对齐——签名合法但已登出的 token 在所有服务共用的鉴权拦截器处立即被拒（code 1004），解决「JWT 无状态、登出后 token 仍有效至自然过期」的问题；同时清除 HttpOnly Cookie（Max-Age=0）。Authorization 头方式调用同样生效（客户端丢弃 token + 服务端拉黑双保险）。未启用黑名单（无 Redis）的部署降级为仅清 Cookie。\n\n无请求体；成功响应 data 为 null（序列化省略）。\n\n鉴权拦截器拒绝时返回 HTTP 401 + Result：code 401（未携带 token）或 1004（token 无效/已过期）。",
+        "responses": {
+          "200": {
+            "description": "登出成功",
+            "headers": {
+              "Set-Cookie": {
+                "description": "wisebase_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+                "schema": { "type": "string" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": { "nullable": true, "description": "无业务数据（Void），序列化省略" },
+                    "traceId": { "type": "string", "example": "b8a1c2d3e4f56a70", "description": "链路追踪 ID" },
+                    "timestamp": { "type": "integer", "example": 1765000000000, "description": "服务端时间戳（毫秒）" },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或 token 失效：未携带 token 时 code=401；token 无效/过期时 code=1004",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 401 },
+                    "message": { "type": "string", "example": "未登录或登录已过期" },
+                    "data": { "nullable": true, "description": "失败时无业务数据（non_null 序列化下省略）" },
+                    "traceId": { "type": "string", "example": "b8a1c2d3e4f56a70" },
+                    "timestamp": { "type": "integer", "example": 1765000000000 },
+                    "success": { "type": "boolean", "example": false }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

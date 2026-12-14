@@ -1,0 +1,334 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "WiseBase chat 服务接口（RAG 问答与会话）",
+    "description": "chat 服务负责 RAG 流式问答与会话管理，依赖 auth 服务（JWT 鉴权）与 kb 服务（检索）。\n\n【鉴权】除 /api/chat/ping 外均需 JWT：请求头 Authorization: Bearer {token}（由 auth 服务登录/注册获取）。无 token / token 过期返回 HTTP 401；token 有效但被禁用等返回 403。\n\n【RAG 问答链路】POST /api/chat/sessions/{sessionId}/messages 触发：Query 改写（多轮指代消解，改写失败自动回退用户原话）→ kb 服务双路检索 RRF 融合 Top5 → 组装 Prompt（引用标号 [1][2] + 防幻觉指令 + 最近 3 轮对话历史）→ LLM 流式生成 → SSE 逐 Token 推送 → 流结束异步落库（ASSISTANT 消息含引用溯源 JSON 与延迟指标）。\n\n【SSE 事件协议】响应 Content-Type 为 text/event-stream，事件顺序 start → refs → delta* → done / error：\n- event:start data:{\"userMessageId\":101,\"searchQuery\":\"改写后的检索查询\"}（searchQuery 与用户原话不同即说明改写生效）\n- event:refs data:[{chunkId,docId,docName,seq,content,score,rerankScore}...]（引用列表，LLM 生成前推送，前端可先渲染溯源面板）\n- event:delta data:{\"text\":\"增量文本\"}\n- event:done data:{\"messageId\",\"model\",\"inputTokens\",\"outputTokens\",\"latencyMs\",\"firstTokenMs\"}（latencyMs 仅度量 LLM 流式生成段；流未产出任何 Token 时无 firstTokenMs）\n- event:error data:{\"message\"}（流式段失败，如 LLM 异常；此时 USER 消息已落库、不落 ASSISTANT，可重新提问）\n\n【阈值兜底】refs 为空或最高 rerankScore < 0.015 时跳过 LLM 直接回复：事件序列仍为 start → refs → delta（一条兜底话术）→ done，done 中 model 为 no-relevance-fallback，不会产生 error 事件。\n\n【错误约定】业务错误统一 HTTP 200 + Result{code}：1301 会话不存在/无权访问（越权与不存在同码，防泄露）、1013 本月 Token 配额已用尽、400 参数校验失败、1101 知识库不存在等；鉴权失败为 HTTP 401。SSE 接口同步段（鉴权/参数/配额/检索前）失败时不发送任何 SSE 事件，直接返回标准 Result 错误体。\n\n【引用溯源 refs】与 kb 服务 /api/search 的 SearchHitVO 字段对齐：score 为 RRF 融合分（仅排序展示用），rerankScore 为精排语义相关度（0~1，有绝对含义；Rerank 降级时无该字段）。回答正文中的 [n] 标号对应 refs 数组下标 n-1，前端点击可回溯切片原文。\n\n【统一返回体 Result】{code:200成功, message, data, traceId, timestamp} + 派生布尔 success；null 字段不序列化（如 Result<Void> 成功响应无 data 键）。\n\n【分页】列表接口入参 pageNum（默认 1，最小 1）/ pageSize（默认 10，最小 1 最大 200），返回 PageResult：在 Result 字段基础上追加 total / pageNum / pageSize / pages，当前页记录放在 data 中。",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8083",
+      "description": "chat 服务本地（网关统一入口为 http://localhost:8080/api/**）"
+    }
+  ],
+  "tags": [
+    { "name": "健康检查" },
+    { "name": "会话管理" },
+    { "name": "RAG 问答" }
+  ],
+  "paths": {
+    "/api/chat/ping": {
+      "get": {
+        "tags": ["健康检查"],
+        "summary": "健康检查（免鉴权）",
+        "description": "auth 拦截器白名单路径，无需 Authorization 头。",
+        "responses": {
+          "200": {
+            "description": "服务存活",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "success" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "service": { "type": "string", "example": "wisebase-chat" },
+                        "status": { "type": "string", "example": "UP" }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "a1b2c3d4e5f6" },
+                    "timestamp": { "type": "integer", "format": "int64", "example": 1765680000000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions": {
+      "post": {
+        "tags": ["会话管理"],
+        "summary": "创建会话（绑定知识库）",
+        "description": "需登录。跨服务校验 kbId 对应知识库的存在与可见性；新会话 messageCount=0、标题为空（首条提问后自动以问题摘要作为标题）。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["kbId"],
+                "properties": {
+                  "kbId": { "type": "integer", "format": "int64", "description": "绑定的知识库 ID（向 kb 服务校验归属）", "example": 14 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功；业务失败时 code 为 400（kbId 为空）或 1101（知识库不存在/不可见）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "创建成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 1 },
+                        "kbId": { "type": "integer", "format": "int64", "example": 14 },
+                        "title": { "type": "string", "description": "标题；新建会话为空（序列化时无该字段），首条提问后自动以问题摘要作为标题" },
+                        "messageCount": { "type": "integer", "example": 0 },
+                        "createTime": { "type": "string", "example": "2026-12-14 10:00:00" },
+                        "updateTime": { "type": "string", "example": "2026-12-14 10:00:00" }
+                      }
+                    },
+                    "traceId": { "type": "string", "example": "a1b2c3d4e5f6" },
+                    "timestamp": { "type": "integer", "format": "int64", "example": 1765680000000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      },
+      "get": {
+        "tags": ["会话管理"],
+        "summary": "我的会话列表（分页）",
+        "description": "按更新时间倒序分页返回当前用户的会话；pageNum/pageSize 越界返回业务码 400。",
+        "parameters": [
+          { "name": "pageNum", "in": "query", "required": false, "schema": { "type": "integer", "format": "int64", "minimum": 1, "default": 1 }, "description": "页码，从 1 开始" },
+          { "name": "pageSize", "in": "query", "required": false, "schema": { "type": "integer", "format": "int64", "minimum": 1, "maximum": 200, "default": 10 }, "description": "每页条数，最大 200（防大分页拖垮数据库）" }
+        ],
+        "responses": {
+          "200": {
+            "description": "分页结果；当前页记录在 data 中",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "success" },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer", "format": "int64", "example": 1 },
+                          "kbId": { "type": "integer", "format": "int64", "example": 14 },
+                          "title": { "type": "string", "example": "Token 配额是怎么实现的？" },
+                          "messageCount": { "type": "integer", "example": 2 },
+                          "createTime": { "type": "string", "example": "2026-12-14 10:00:00" },
+                          "updateTime": { "type": "string", "example": "2026-12-14 10:05:00" }
+                        }
+                      },
+                      "example": [
+                        { "id": 1, "kbId": 14, "title": "Token 配额是怎么实现的？", "messageCount": 2, "createTime": "2026-12-14 10:00:00", "updateTime": "2026-12-14 10:05:00" }
+                      ]
+                    },
+                    "total": { "type": "integer", "format": "int64", "example": 25 },
+                    "pageNum": { "type": "integer", "format": "int64", "example": 1 },
+                    "pageSize": { "type": "integer", "format": "int64", "example": 10 },
+                    "pages": { "type": "integer", "format": "int64", "example": 3 },
+                    "traceId": { "type": "string", "example": "a1b2c3d4e5f6" },
+                    "timestamp": { "type": "integer", "format": "int64", "example": 1765680000000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/chat/sessions/{id}/messages": {
+      "get": {
+        "tags": ["会话管理"],
+        "summary": "会话消息历史（含引用溯源）",
+        "description": "按消息 ID 升序返回会话全部消息；仅会话归属人可见，否则返回业务码 1301。ASSISTANT 消息带 refs 引用溯源数组，USER 消息无 refs；feedback 为 1 赞 / -1 踩 / 未评价时无该字段。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "会话 ID", "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "消息列表；业务失败时 code 为 1301（会话不存在/无权访问）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "success" },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer", "format": "int64", "example": 102 },
+                          "sessionId": { "type": "integer", "format": "int64", "example": 1 },
+                          "role": { "type": "string", "description": "USER / ASSISTANT", "example": "ASSISTANT" },
+                          "content": { "type": "string", "description": "消息正文；ASSISTANT 回答中的 [n] 对应 refs 下标 n-1", "example": "Token 配额按租户维度限制 [1]，采用原子预留防止并发越界。" },
+                          "refs": {
+                            "type": "array",
+                            "description": "引用溯源（仅 ASSISTANT 消息有）",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "chunkId": { "type": "integer", "format": "int64", "example": 551 },
+                                "docId": { "type": "integer", "format": "int64", "example": 14 },
+                                "docName": { "type": "string", "example": "W8-配额设计.md" },
+                                "seq": { "type": "integer", "description": "切片序号，从 0 开始", "example": 3 },
+                                "content": { "type": "string", "example": "本月 Token 配额按租户维度限制，预留采用单条条件 UPDATE 原子完成……" },
+                                "score": { "type": "number", "description": "RRF 融合得分，仅排序展示用", "example": 0.0312 },
+                                "rerankScore": { "type": "number", "description": "精排语义相关度 0~1；Rerank 降级时无该字段", "example": 0.6123 }
+                              }
+                            }
+                          },
+                          "model": { "type": "string", "description": "生成模型；USER 消息无该字段", "example": "deepseek-ai/DeepSeek-V3" },
+                          "inputTokens": { "type": "integer", "example": 812 },
+                          "outputTokens": { "type": "integer", "example": 256 },
+                          "latencyMs": { "type": "integer", "example": 3210 },
+                          "firstTokenMs": { "type": "integer", "description": "首 Token 耗时", "example": 980 },
+                          "feedback": { "type": "integer", "description": "1 赞 / -1 踩；未评价时无该字段", "example": 1 },
+                          "createTime": { "type": "string", "example": "2026-12-14 10:05:00" }
+                        }
+                      },
+                      "example": [
+                        { "id": 101, "sessionId": 1, "role": "USER", "content": "Token 配额是怎么实现的？", "createTime": "2026-12-14 10:04:30" },
+                        { "id": 102, "sessionId": 1, "role": "ASSISTANT", "content": "Token 配额按租户维度限制 [1]，采用原子预留防止并发越界。", "refs": [{ "chunkId": 551, "docId": 14, "docName": "W8-配额设计.md", "seq": 3, "content": "本月 Token 配额按租户维度限制……", "score": 0.0312, "rerankScore": 0.6123 }], "model": "deepseek-ai/DeepSeek-V3", "inputTokens": 812, "outputTokens": 256, "latencyMs": 3210, "firstTokenMs": 980, "feedback": 1, "createTime": "2026-12-14 10:04:35" }
+                      ]
+                    },
+                    "traceId": { "type": "string", "example": "a1b2c3d4e5f6" },
+                    "timestamp": { "type": "integer", "format": "int64", "example": 1765680000000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/chat/sessions/{id}": {
+      "delete": {
+        "tags": ["会话管理"],
+        "summary": "删除会话（软删）",
+        "description": "逻辑删除当前用户自己的会话；消息物理保留、随会话隐藏。仅会话归属人可删，否则返回业务码 1301。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "会话 ID", "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除成功（data 为空，不返回 data 键）；业务失败时 code 为 1301",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "success" },
+                    "traceId": { "type": "string", "example": "a1b2c3d4e5f6" },
+                    "timestamp": { "type": "integer", "format": "int64", "example": 1765680000000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/chat/messages/{id}/feedback": {
+      "post": {
+        "tags": ["会话管理"],
+        "summary": "消息反馈：1 赞 / -1 踩",
+        "description": "仅 ASSISTANT 消息可评价，且必须属于当前用户的会话；落库结果作为检索调优的 badcase 数据源。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "消息 ID（须为 ASSISTANT 角色）", "example": 102 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["feedback"],
+                "properties": {
+                  "feedback": { "type": "integer", "description": "1=赞，-1=踩", "enum": [1, -1], "example": 1 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "反馈成功（data 为空，不返回 data 键）；业务失败时 code 为 400（feedback 非 1/-1）或 1301（消息不存在/非 ASSISTANT/会话非本人）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "success" },
+                    "traceId": { "type": "string", "example": "a1b2c3d4e5f6" },
+                    "timestamp": { "type": "integer", "format": "int64", "example": 1765680000000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/chat/sessions/{sessionId}/messages": {
+      "post": {
+        "tags": ["RAG 问答"],
+        "summary": "RAG 流式问答（SSE：检索 → Prompt → LLM 流式生成）",
+        "description": "Content-Type 响应为 text/event-stream。需 Authorization: Bearer {token}。\n\n完整链路：会话归属校验 → Token 配额原子预留（按输入预估计量，流结束按真实用量补差）→ 落库 USER 消息 → Query 改写（多轮指代消解）→ kb 检索 RRF Top5 → 组装 Prompt（引用标号 + 防幻觉 + 最近 3 轮历史）→ LLM 流式生成并逐 Token 推送 → 流结束异步落库 ASSISTANT 消息（含 refs 与延迟指标）。\n\nSSE 事件序列 start → refs → delta* → done / error：\n- event:start data:{\"userMessageId\":101,\"searchQuery\":\"改写后的检索查询\"}\n- event:refs data:[{chunkId,docId,docName,seq,content,score,rerankScore}...]\n- event:delta data:{\"text\":\"增量文本\"}\n- event:done data:{\"messageId\",\"model\",\"inputTokens\",\"outputTokens\",\"latencyMs\",\"firstTokenMs\"}\n- event:error data:{\"message\"}\n\n阈值兜底：refs 为空或最高 rerankScore < 0.015 时跳过 LLM，事件序列仍为 start → refs → delta（一条兜底话术）→ done，done.model 为 no-relevance-fallback。\n\n同步段失败（会话不存在 code 1301 / Token 配额不足 code 1013 / 参数校验失败 code 400）不发送任何 SSE 事件，直接返回标准 Result 错误体（HTTP 200）；鉴权失败 HTTP 401。SSE 连接超时 120s，超时后已生成内容仍会落库。",
+        "parameters": [
+          { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "会话 ID（须为当前用户所有）", "example": 1 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["question"],
+                "properties": {
+                  "question": { "type": "string", "maxLength": 1000, "description": "用户问题，非空且最长 1000 字", "example": "Token 配额是怎么实现的？" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "SSE 流（业务失败时为 application/json 的 Result 错误体，code 1301/1013/400）",
+            "content": {
+              "text/event-stream": {
+                "schema": { "type": "string", "example": "event:start\ndata:{\"userMessageId\":101,\"searchQuery\":\"Token 配额是怎么实现的\"}\n\nevent:refs\ndata:[{\"chunkId\":551,\"docId\":14,\"docName\":\"W8-配额设计.md\",\"seq\":3,\"content\":\"本月 Token 配额按租户维度限制……\",\"score\":0.0312,\"rerankScore\":0.6123}]\n\nevent:delta\ndata:{\"text\":\"Token 配额按\"}\n\nevent:delta\ndata:{\"text\":\"租户维度限制 [1]。\"}\n\nevent:done\ndata:{\"messageId\":102,\"model\":\"deepseek-ai/DeepSeek-V3\",\"inputTokens\":812,\"outputTokens\":256,\"latencyMs\":3210,\"firstTokenMs\":980}" }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期（SSE 建立前返回 application/json 错误体）" }
+        }
+      }
+    }
+  }
+}

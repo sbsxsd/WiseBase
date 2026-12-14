@@ -1,0 +1,2101 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "WiseBase teach 服务接口（教学知识库 P0~P3）",
+    "description": "teach 服务：教学知识库（P0 意图识别与讲解文档生成、P1 阅读体验、P2 学习路线、P3 课中问答/测验/导出）。服务端口 8085；除健康检查 GET /api/teach/ping 免鉴权外，所有接口均需请求头 Authorization: Bearer {token}（从 auth 服务 8081 登录/注册获取）。\n\n统一响应体 Result：{ code（业务状态码，200 成功）, message, data, traceId, timestamp, success }；分页接口 PageResult 在此基础上追加 total / pageNum / pageSize / pages。业务失败时 HTTP 仍多为 200，以 body.code 区分。\n\n【用户旅程① 文档→讲解（P0~P1）】上传文档到 kb 服务后：意图建议 POST /api/teach/intents/suggest → 创建学习目标 POST /api/teach/goals（返回第一轮澄清问题，status=DRAFT）→ 循环回答澄清 POST /api/teach/goals/{id}/messages 直至 status=READY → 确认画像 POST /api/teach/goals/{id}/confirm（READY→CONFIRMED）→ 创建讲解文档 POST /api/teach/lessons → 生成大纲 POST /api/teach/lessons/{id}/outline（OUTLINE 任务）→（轮询任务）→ 编辑大纲 PUT /api/teach/lessons/{id}/outline → 确认大纲 POST /api/teach/lessons/{id}/confirm → 启动全文生成 POST /api/teach/lessons/{id}/generate（LESSON 任务）→（轮询任务至 DONE/PARTIAL）→ 分章阅读 GET /api/teach/lessons/{id}/sections/{seq} 或整篇 HTML GET /api/teach/lessons/{id}/html，并上报阅读进度 PUT /api/teach/lessons/{id}/progress。\n\n【用户旅程② 主题→学习路线（P2）】确认学习目标（goalType=TOPIC_TO_PATH）后：生成路线 POST /api/teach/goals/{id}/plans（异步 PLAN 任务）→（轮询任务）→ 查看路线详情 GET /api/teach/plans/{id}。路线状态机：DRAFT（待确认；可重规划覆盖、可编辑结构）→ CONFIRMED（确认门禁：未确认不允许生成课时）→ GENERATING → DONE。DRAFT 阶段可编辑路线结构 PUT /api/teach/plans/{id}/outline；确认 POST /api/teach/plans/{id}/confirm；批量生成课时讲解 POST /api/teach/plans/{id}/generate（同一 planItemId 已有文档时幂等跳过）→（轮询任务）→ 进度汇总 GET /api/teach/plans/{id}/progress（按关联文档惰性回填课时状态，全部终态自动收敛 DONE）→ 逐个课时进入旅程①的大纲→生成→阅读链路。注意：确认后重新规划需先删除路线 DELETE /api/teach/plans/{id}（路线下已有讲解文档时拒绝删除）。\n\n【用户旅程③ 课中问答与沉淀补充章节（P3，SSE 流式）】文档正文生成完成（DONE/PARTIAL）后可提问 POST /api/teach/lessons/{id}/messages（SSE 流式，事件 start → refs → delta* → done / error，详见接口说明）→ 对回答点赞/点踩 POST /api/teach/lessons/{id}/messages/{messageId}/feedback → 可把一条问答沉淀为文档末尾的补充章节 POST /api/teach/lessons/{id}/supplements（版本 +1 并复制其余章节，Redis 锁防并发沉淀）。配套能力：随堂测验（生成/查询/判分）、导出 html/md/pdf、增量更新提醒 refresh-check。\n\n【异步任务与进度轮询】大纲生成/路线规划/全文生成/单章重生成均为异步任务（jobType：OUTLINE/PLAN/LESSON/SECTION_REGENERATE），提交后返回 jobId，用 GET /api/teach/jobs/{id} 轮询 status（QUEUED/RUNNING/DONE/PARTIAL/FAILED/CANCELED）、phase（OUTLINE/PLAN/RESEARCH/GENERATE/REVIEW/RENDER/EXPORT）、progress 与分步明细 steps；失败可 POST /api/teach/jobs/{id}/retry 重新提交失败步骤，运行中可 POST /api/teach/jobs/{id}/cancel 取消。\n\n【错误码 14xx 段（teach 专属）】1401 学习目标不存在；1402 学习目标状态不允许该操作；1403 学习目标信息未齐备请继续澄清；1411 学习路线不存在；1412 学习路线状态不允许该操作（含未确认先生成课时、路线下已有文档不可编辑/删除等）；1421 讲解文档不存在；1422 讲解文档状态不允许该操作（含正文未完成先提问、文档渲染中沉淀等）；1423 讲解章节不存在；1431 生成任务不存在；1432 生成任务状态不允许该操作；1441 权威来源抓取失败；1442 权威来源不足，仅能基于用户资料生成；1443 来源域名不被允许；1444 模型结构化输出非法；1451 生成预算已用尽；1452 文档渲染失败；1453 并发生成任务超限；1454 文档当前状态不允许重生成。通用码：400 参数错误、401 未登录或 token 过期。",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8085",
+      "description": "teach 服务本地（网关统一入口为 http://localhost:8080/api/**）"
+    }
+  ],
+  "tags": [
+    { "name": "健康检查" },
+    { "name": "意图识别" },
+    { "name": "学习目标" },
+    { "name": "学习路线（P2）" },
+    { "name": "讲解文档" },
+    { "name": "课中问答（P3·SSE）" },
+    { "name": "随堂测验（P3）" },
+    { "name": "生成任务" }
+  ],
+  "paths": {
+    "/api/teach/ping": {
+      "get": {
+        "tags": ["健康检查"],
+        "summary": "健康检查（免鉴权）",
+        "description": "唯一免鉴权接口，用于探活。",
+        "responses": {
+          "200": {
+            "description": "服务存活",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": { "type": "string", "example": "wisebase-teach pong" },
+                    "traceId": { "type": "string", "example": "c0a8010193f04a2b1" },
+                    "timestamp": { "type": "integer", "format": "int64", "example": 1765000000000 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/teach/intents/suggest": {
+      "post": {
+        "tags": ["意图识别"],
+        "summary": "文档意图识别建议（旅程①起点）",
+        "description": "基于选中文档/粘贴内容给出保守意图建议（P0 为确定性规则，不调 LLM）。用户选择动作后进入创建学习目标流程。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "docIds": {
+                    "type": "array",
+                    "items": { "type": "integer", "format": "int64" },
+                    "description": "kb 服务文档 ID 列表，取第一个作为建议对象",
+                    "example": [101]
+                  },
+                  "content": { "type": "string", "description": "可选：粘贴的文本内容", "example": "本文介绍了 Spring Boot 自动装配原理……" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "意图建议",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "docId": { "type": "integer", "format": "int64", "example": 101 },
+                        "contentType": { "type": "string", "example": "技术资料" },
+                        "confidence": { "type": "number", "format": "double", "example": 0.6 },
+                        "actions": {
+                          "type": "array",
+                          "description": "候选动作 key：EXPLAIN 整理成讲解文档 / MATERIAL 作为学习素材补充权威资料 / ARCHIVE 仅存档",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "key": { "type": "string", "example": "EXPLAIN" },
+                              "label": { "type": "string", "example": "整理成通俗讲解文档" }
+                            }
+                          }
+                        },
+                        "question": { "type": "string", "example": "这份资料看起来是技术学习资料，需要我基于它生成一份讲解文档吗？" }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/goals": {
+      "post": {
+        "tags": ["学习目标"],
+        "summary": "创建学习目标草稿（返回第一轮澄清问题）",
+        "description": "创建学习目标（status=DRAFT），同时返回第一轮澄清问题卡片（每轮最多 3 个）。澄清槽位 key：subject / learner_level / purpose / time_budget / topic。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                  "title": { "type": "string", "description": "标题，必填", "example": "帮我学会 Spring Boot" },
+                  "topic": { "type": "string", "description": "学习主题", "example": "Spring Boot 入门" },
+                  "subject": { "type": "string", "description": "学科方向，为空由服务端补默认值 computer-ai", "example": "computer-ai" },
+                  "goalType": {
+                    "type": "string",
+                    "description": "目标类型：DOC_TO_LESSON（文档转讲解）/ TOPIC_TO_PATH（主题转学习路线）/ CONTENT_TO_EXPLAIN（内容转讲解），为空默认 TOPIC_TO_PATH",
+                    "example": "TOPIC_TO_PATH"
+                  },
+                  "kbIds": { "type": "array", "items": { "type": "integer", "format": "int64" }, "description": "关联知识库 ID", "example": [14] },
+                  "docIds": { "type": "array", "items": { "type": "integer", "format": "int64" }, "description": "关联文档 ID", "example": [101] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功，返回目标与第一轮澄清问题",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "创建成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 1 },
+                        "title": { "type": "string", "example": "帮我学会 Spring Boot" },
+                        "topic": { "type": "string", "example": "Spring Boot 入门" },
+                        "subject": { "type": "string", "example": "computer-ai" },
+                        "goalType": { "type": "string", "example": "TOPIC_TO_PATH" },
+                        "status": { "type": "string", "description": "DRAFT / READY / CONFIRMED / ARCHIVED", "example": "DRAFT" },
+                        "clarityScore": { "type": "integer", "description": "画像清晰度 0-100", "example": 30 },
+                        "learnerLevel": { "type": "string", "example": null, "nullable": true },
+                        "purpose": { "type": "string", "example": null, "nullable": true },
+                        "timeBudget": { "type": "string", "example": null, "nullable": true },
+                        "ready": { "type": "boolean", "description": "信息是否收集齐备，齐备后才允许 confirm", "example": false },
+                        "assumption": { "type": "string", "description": "未补齐槽位时的默认假设说明", "example": null, "nullable": true },
+                        "questions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "key": { "type": "string", "example": "learner_level" },
+                              "question": { "type": "string", "example": "你目前的编程基础是？" },
+                              "options": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "label": { "type": "string", "example": "零基础" },
+                                    "value": { "type": "string", "example": "ZERO" }
+                                  }
+                                }
+                              },
+                              "allowSkip": { "type": "boolean", "example": true }
+                            }
+                          }
+                        },
+                        "kbIds": { "type": "array", "items": { "type": "integer", "format": "int64" }, "example": [14] },
+                        "docIds": { "type": "array", "items": { "type": "integer", "format": "int64" }, "example": [101] }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "参数校验失败（title 为空等）" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      },
+      "get": {
+        "tags": ["学习目标"],
+        "summary": "我的学习目标列表（分页）",
+        "description": "按更新时间倒序分页返回，不含澄清问题（避免列表页逐条澄清计算）。",
+        "parameters": [
+          { "name": "pageNum", "in": "query", "required": false, "schema": { "type": "integer", "format": "int64", "default": 1, "minimum": 1 }, "description": "页码，从 1 开始" },
+          { "name": "pageSize", "in": "query", "required": false, "schema": { "type": "integer", "format": "int64", "default": 10, "minimum": 1, "maximum": 200 }, "description": "每页条数，上限 200" }
+        ],
+        "responses": {
+          "200": {
+            "description": "分页结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer", "format": "int64", "example": 1 },
+                          "title": { "type": "string", "example": "帮我学会 Spring Boot" },
+                          "topic": { "type": "string", "example": "Spring Boot 入门" },
+                          "subject": { "type": "string", "example": "computer-ai" },
+                          "goalType": { "type": "string", "example": "TOPIC_TO_PATH" },
+                          "status": { "type": "string", "description": "DRAFT / READY / CONFIRMED / ARCHIVED", "example": "CONFIRMED" },
+                          "clarityScore": { "type": "integer", "example": 100 },
+                          "learnerLevel": { "type": "string", "example": "ZERO" },
+                          "purpose": { "type": "string", "example": "LEARN" },
+                          "createTime": { "type": "string", "example": "2026-12-14 10:00:00" },
+                          "updateTime": { "type": "string", "example": "2026-12-14 10:05:00" }
+                        }
+                      }
+                    },
+                    "total": { "type": "integer", "format": "int64", "example": 1 },
+                    "pageNum": { "type": "integer", "format": "int64", "example": 1 },
+                    "pageSize": { "type": "integer", "format": "int64", "example": 10 },
+                    "pages": { "type": "integer", "format": "int64", "example": 1 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "分页参数非法" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/goals/{id}": {
+      "get": {
+        "tags": ["学习目标"],
+        "summary": "学习目标详情",
+        "description": "返回目标画像与当前待回答的澄清问题。目标不存在时业务失败（HTTP 200，body.code=1401）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "目标详情（结构与创建返回一致，status 可能为 DRAFT/READY/CONFIRMED/ARCHIVED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 1 },
+                        "title": { "type": "string", "example": "帮我学会 Spring Boot" },
+                        "status": { "type": "string", "example": "READY" },
+                        "clarityScore": { "type": "integer", "example": 100 },
+                        "ready": { "type": "boolean", "example": true },
+                        "questions": { "type": "array", "items": { "type": "object" }, "example": [] }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/goals/{id}/messages": {
+      "post": {
+        "tags": ["学习目标"],
+        "summary": "回答澄清问题（画像澄清循环）",
+        "description": "提交本轮澄清回答：answers 为 key→value 结构化映射（key 对应问题卡片的 key），content 为可选自由文本（目标 topic 为空时将补为 topic）。服务端重算 clarityScore 并返回下一轮问题；全部槽位补齐后 status=READY（questions 为空数组）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 1 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "content": { "type": "string", "description": "可选：自由文本回答", "example": "我是零基础，想转后端开发" },
+                  "answers": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "description": "结构化回答：key → value",
+                    "example": { "learner_level": "ZERO", "purpose": "TRANSITION", "time_budget": "10h" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "返回更新后的目标与下一轮问题（可能为空数组）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 1 },
+                        "status": { "type": "string", "description": "全部补齐后为 READY", "example": "READY" },
+                        "clarityScore": { "type": "integer", "example": 100 },
+                        "ready": { "type": "boolean", "example": true },
+                        "assumption": { "type": "string", "example": null, "nullable": true },
+                        "questions": { "type": "array", "items": { "type": "object" }, "example": [] }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/goals/{id}/confirm": {
+      "post": {
+        "tags": ["学习目标"],
+        "summary": "确认画像（进入规划/生成）",
+        "description": "仅 status=READY 时允许确认（READY→CONFIRMED）；确认后才能创建讲解文档或生成学习路线。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已确认（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已确认" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/goals/{id}/archive": {
+      "post": {
+        "tags": ["学习目标"],
+        "summary": "归档学习目标",
+        "description": "仅标记状态为 ARCHIVED，不删除其下讲解文档；重复归档幂等返回成功。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已归档（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已归档" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/goals/{id}/plans": {
+      "post": {
+        "tags": ["学习路线（P2）"],
+        "summary": "生成学习路线（异步 PLAN 任务，旅程②起点）",
+        "description": "为已确认（CONFIRMED）的学习目标创建学习路线并投递异步 PLAN 任务。同一目标只保留一条未删除路线：已存在 DRAFT 路线时重规划覆盖（版本 +1 使旧消息失效）；已存在 CONFIRMED/DONE 路线时拒绝（1412，需先删除）；路线生成中时拒绝。受用户/租户并发任务限额约束（1453）。返回后用 GET /api/teach/jobs/{jobId} 轮询规划进度。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "学习目标 ID（须为 CONFIRMED 状态）", "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已提交",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已提交" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "jobId": { "type": "integer", "format": "int64", "description": "规划任务 ID，用于轮询", "example": 301 },
+                        "planId": { "type": "integer", "format": "int64", "description": "路线 ID", "example": 21 }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/plans/{id}": {
+      "get": {
+        "tags": ["学习路线（P2）"],
+        "summary": "路线详情（阶段 + 课时两级结构）",
+        "description": "返回路线基本信息与阶段→课时树。status：DRAFT 待确认 / CONFIRMED 已确认 / GENERATING 课时生成中 / DONE 全部完成。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 21 }
+        ],
+        "responses": {
+          "200": {
+            "description": "路线详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 21 },
+                        "goalId": { "type": "integer", "format": "int64", "example": 1 },
+                        "title": { "type": "string", "example": "Spring Boot 入门学习路线" },
+                        "summary": { "type": "string", "example": "从零基础到能独立完成一个后端小项目" },
+                        "learnerLevel": { "type": "string", "example": "ZERO" },
+                        "stageCount": { "type": "integer", "example": 3 },
+                        "itemCount": { "type": "integer", "example": 8 },
+                        "status": { "type": "string", "description": "DRAFT / CONFIRMED / GENERATING / DONE", "example": "DRAFT" },
+                        "version": { "type": "integer", "example": 1 },
+                        "stages": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": { "type": "integer", "format": "int64", "example": 31 },
+                              "seq": { "type": "integer", "example": 1 },
+                              "title": { "type": "string", "example": "第一阶段：Java 与 Spring 基础" },
+                              "objective": { "type": "string", "example": "掌握 IoC 与依赖注入" },
+                              "outcome": { "type": "string", "example": "能写一个简单 Web 接口" },
+                              "estHours": { "type": "number", "format": "double", "example": 10.0 },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": { "type": "integer", "format": "int64", "example": 41 },
+                                    "seq": { "type": "integer", "example": 1 },
+                                    "title": { "type": "string", "example": "IoC 容器与 Bean 生命周期" },
+                                    "points": { "type": "array", "items": { "type": "string" }, "example": ["Bean 作用域", "依赖注入方式"] },
+                                    "prereq": { "type": "array", "items": { "type": "string" }, "example": [] },
+                                    "resourceTypes": { "type": "array", "items": { "type": "string" }, "example": ["DOC", "CODE"] },
+                                    "status": { "type": "string", "description": "PENDING / GENERATING / DONE / PARTIAL / FAILED / SKIPPED", "example": "PENDING" }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      },
+      "delete": {
+        "tags": ["学习路线（P2）"],
+        "summary": "删除路线",
+        "description": "删除路线及其全部阶段/课时。若路线下已存在讲解文档则拒绝（1412），需先删除对应文档；确认后想重新规划也需先删除。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 21 }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除成功（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/plans/{id}/confirm": {
+      "post": {
+        "tags": ["学习路线（P2）"],
+        "summary": "确认路线（DRAFT → CONFIRMED，确认门禁）",
+        "description": "仅 DRAFT（已生成出阶段/课时）允许确认；确认是批量生成课时讲解的前置门禁。路线尚未生成（itemCount=0）时拒绝（1412）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 21 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已确认（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已确认" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/plans/{id}/progress": {
+      "get": {
+        "tags": ["学习路线（P2）"],
+        "summary": "路线学习/生成进度汇总",
+        "description": "按阶段返回每个课时的生成状态（惰性对账：按关联文档状态回写课时状态），并回填关联文档 ID、文档生成状态与学习状态；GENERATING 路线下全部课时到达终态时自动收敛为 DONE。批量生成课时后建议轮询本接口观察整体进度。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 21 }
+        ],
+        "responses": {
+          "200": {
+            "description": "进度汇总",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "planId": { "type": "integer", "format": "int64", "example": 21 },
+                        "status": { "type": "string", "description": "DRAFT / CONFIRMED / GENERATING / DONE", "example": "GENERATING" },
+                        "stageCount": { "type": "integer", "example": 3 },
+                        "itemCount": { "type": "integer", "example": 8 },
+                        "doneItemCount": { "type": "integer", "example": 2 },
+                        "stages": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": { "type": "integer", "format": "int64", "example": 31 },
+                              "seq": { "type": "integer", "example": 1 },
+                              "title": { "type": "string", "example": "第一阶段：Java 与 Spring 基础" },
+                              "objective": { "type": "string", "example": "掌握 IoC 与依赖注入" },
+                              "outcome": { "type": "string", "example": "能写一个简单 Web 接口" },
+                              "estHours": { "type": "number", "format": "double", "example": 10.0 },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": { "type": "integer", "format": "int64", "example": 41 },
+                                    "seq": { "type": "integer", "example": 1 },
+                                    "title": { "type": "string", "example": "IoC 容器与 Bean 生命周期" },
+                                    "points": { "type": "array", "items": { "type": "string" }, "example": ["Bean 作用域", "依赖注入方式"] },
+                                    "prereq": { "type": "array", "items": { "type": "string" }, "example": [] },
+                                    "resourceTypes": { "type": "array", "items": { "type": "string" }, "example": ["DOC", "CODE"] },
+                                    "status": { "type": "string", "description": "PENDING / GENERATING / DONE / PARTIAL / FAILED / SKIPPED", "example": "DONE" },
+                                    "lessonId": { "type": "integer", "format": "int64", "description": "关联讲解文档 ID，未生成为 null", "example": 61 },
+                                    "lessonStatus": { "type": "string", "description": "关联文档状态（LessonStatus）", "example": "DONE" },
+                                    "learnStatus": { "type": "string", "description": "关联文档学习状态", "example": "READING" }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/plans/{id}/generate": {
+      "post": {
+        "tags": ["学习路线（P2）"],
+        "summary": "批量生成课时讲解（确认后才可调用）",
+        "description": "为路线课时批量创建讲解文档并触发大纲任务（大纲完成后自动确认并投递全文生成）。前置门禁：路线必须已确认（DRAFT 状态拒绝，1412）。同一 planItemId 已有未删除文档（含生成失败/已完成）时幂等跳过并返回已有 lessonId。可传 itemIds 指定本批生成的课时，包含不属于该路线的课时时报 400。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 21 }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "itemIds": {
+                    "type": "array",
+                    "items": { "type": "integer", "format": "int64" },
+                    "description": "指定生成的课时 ID；为空/不传表示全部未生成课时",
+                    "example": [41, 42]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已提交（返回新建与幂等跳过的清单）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已提交" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "createdCount": { "type": "integer", "example": 2 },
+                        "existingCount": { "type": "integer", "example": 0 },
+                        "created": {
+                          "type": "array",
+                          "description": "本次新建的课时文档",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "itemId": { "type": "integer", "format": "int64", "example": 41 },
+                              "lessonId": { "type": "integer", "format": "int64", "example": 61 },
+                              "jobId": { "type": "integer", "format": "int64", "description": "该文档的大纲生成任务 ID", "example": 310 }
+                            }
+                          }
+                        },
+                        "existing": {
+                          "type": "array",
+                          "description": "已有文档被幂等跳过的课时",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "itemId": { "type": "integer", "format": "int64", "example": 42 },
+                              "lessonId": { "type": "integer", "format": "int64", "example": 62 }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/plans/{id}/outline": {
+      "put": {
+        "tags": ["学习路线（P2）"],
+        "summary": "保存用户编辑的路线结构（仅待确认状态）",
+        "description": "阶段→课时整体替换（剔除空阶段/空课时、重排 seq、截断超长并按配置封顶）。前置条件：路线为 DRAFT 且其下尚无讲解文档，否则 1412。返回保存后的路线详情。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 21 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": { "type": "string", "description": "路线标题，为空保持不变", "example": "Spring Boot 入门学习路线（精简版）" },
+                  "summary": { "type": "string", "description": "路线概述，为空保持不变", "example": "三阶段入门 Spring Boot" },
+                  "stages": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "title": { "type": "string", "example": "第一阶段：基础" },
+                        "objective": { "type": "string", "example": "掌握核心概念" },
+                        "outcome": { "type": "string", "example": "能说出 Bean 生命周期" },
+                        "estHours": { "type": "number", "format": "double", "example": 8.0 },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "title": { "type": "string", "example": "IoC 容器入门" },
+                              "points": { "type": "array", "items": { "type": "string" }, "example": ["什么是 IoC", "三种注入方式"] },
+                              "prereq": { "type": "array", "items": { "type": "string" }, "example": [] },
+                              "resourceTypes": { "type": "array", "items": { "type": "string" }, "example": ["DOC", "CODE"], "description": "缺省补 DOC/CODE" }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已保存，返回最新路线详情（结构同 GET /api/teach/plans/{id}）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已保存" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 21 },
+                        "title": { "type": "string", "example": "Spring Boot 入门学习路线（精简版）" },
+                        "status": { "type": "string", "example": "DRAFT" },
+                        "stageCount": { "type": "integer", "example": 1 },
+                        "itemCount": { "type": "integer", "example": 1 }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "参数错误（路线阶段为空等）" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons": {
+      "post": {
+        "tags": ["讲解文档"],
+        "summary": "创建讲解文档草稿（不触发生成）",
+        "description": "创建文档草稿（status=DRAFT），不触发任何生成任务。goalId 必须存在且属于当前用户；可关联路线课时 planItemId（P2 链路）。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["goalId"],
+                "properties": {
+                  "goalId": { "type": "integer", "format": "int64", "description": "学习目标 ID，必填", "example": 1 },
+                  "planItemId": { "type": "integer", "format": "int64", "description": "可选：关联路线课时 ID（P2）", "example": 41 },
+                  "kbIds": { "type": "array", "items": { "type": "integer", "format": "int64" }, "description": "关联知识库 ID", "example": [14] },
+                  "docIds": { "type": "array", "items": { "type": "integer", "format": "int64" }, "description": "关联文档 ID", "example": [101] },
+                  "title": { "type": "string", "description": "文档标题（未传时由生成阶段补充）", "example": "IoC 容器与 Bean 生命周期" },
+                  "outputLanguage": { "type": "string", "description": "P0/P1 仅支持 zh-CN", "example": "zh-CN" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "创建成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 61 },
+                        "goalId": { "type": "integer", "format": "int64", "example": 1 },
+                        "planItemId": { "type": "integer", "format": "int64", "example": 41, "nullable": true },
+                        "title": { "type": "string", "example": "IoC 容器与 Bean 生命周期" },
+                        "subtitle": { "type": "string", "example": null, "nullable": true },
+                        "status": { "type": "string", "description": "DRAFT / QUEUED / PLANNING / OUTLINE_READY / CONFIRMED / GENERATING / REVIEWING / RENDERING / DONE / PARTIAL / FAILED / CANCELED", "example": "DRAFT" },
+                        "version": { "type": "integer", "example": 1 },
+                        "outputFormat": { "type": "string", "example": "HTML" },
+                        "outputLanguage": { "type": "string", "example": "zh-CN" },
+                        "summary": { "type": "string", "example": null, "nullable": true },
+                        "sectionCount": { "type": "integer", "example": 0 },
+                        "doneSectionCount": { "type": "integer", "example": 0 },
+                        "sourceCount": { "type": "integer", "example": 0 },
+                        "citationCount": { "type": "integer", "example": 0 },
+                        "qualityScore": { "type": "integer", "example": null, "nullable": true },
+                        "learnStatus": { "type": "string", "example": "NOT_STARTED" },
+                        "readProgress": { "type": "integer", "example": 0 },
+                        "outline": { "type": "array", "items": { "type": "object" }, "example": [] },
+                        "sections": { "type": "array", "items": { "type": "object" }, "example": [] }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "参数校验失败（goalId 为空等）" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      },
+      "get": {
+        "tags": ["讲解文档"],
+        "summary": "我的讲解文档列表（分页）",
+        "description": "按更新时间倒序分页返回，不含大纲与章节正文。",
+        "parameters": [
+          { "name": "pageNum", "in": "query", "required": false, "schema": { "type": "integer", "format": "int64", "default": 1, "minimum": 1 }, "description": "页码，从 1 开始" },
+          { "name": "pageSize", "in": "query", "required": false, "schema": { "type": "integer", "format": "int64", "default": 10, "minimum": 1, "maximum": 200 }, "description": "每页条数，上限 200" }
+        ],
+        "responses": {
+          "200": {
+            "description": "分页结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer", "format": "int64", "example": 61 },
+                          "goalId": { "type": "integer", "format": "int64", "example": 1 },
+                          "title": { "type": "string", "example": "IoC 容器与 Bean 生命周期" },
+                          "subtitle": { "type": "string", "example": "从入门到能动手" },
+                          "status": { "type": "string", "description": "LessonStatus：DRAFT/QUEUED/PLANNING/OUTLINE_READY/CONFIRMED/GENERATING/REVIEWING/RENDERING/DONE/PARTIAL/FAILED/CANCELED", "example": "DONE" },
+                          "version": { "type": "integer", "example": 1 },
+                          "sectionCount": { "type": "integer", "example": 5 },
+                          "doneSectionCount": { "type": "integer", "example": 5 },
+                          "wordCount": { "type": "integer", "example": 6800 },
+                          "qualityScore": { "type": "integer", "example": 86 },
+                          "learnStatus": { "type": "string", "example": "READING" },
+                          "readProgress": { "type": "integer", "example": 40 },
+                          "lastReadAt": { "type": "string", "example": "2026-12-14 11:00:00" },
+                          "updateTime": { "type": "string", "example": "2026-12-14 11:00:00" }
+                        }
+                      }
+                    },
+                    "total": { "type": "integer", "format": "int64", "example": 1 },
+                    "pageNum": { "type": "integer", "format": "int64", "example": 1 },
+                    "pageSize": { "type": "integer", "format": "int64", "example": 10 },
+                    "pages": { "type": "integer", "format": "int64", "example": 1 },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "分页参数非法" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}": {
+      "get": {
+        "tags": ["讲解文档"],
+        "summary": "讲解文档详情（含大纲与章节）",
+        "description": "返回文档全量视图：基本信息、大纲（按 seq 排序）与当前版本全部章节（含正文 Markdown/HTML 与引用列表）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "responses": {
+          "200": {
+            "description": "文档详情（outline 为大纲数组，sections 为章节视图数组）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 61 },
+                        "goalId": { "type": "integer", "format": "int64", "example": 1 },
+                        "planItemId": { "type": "integer", "format": "int64", "example": 41, "nullable": true },
+                        "title": { "type": "string", "example": "IoC 容器与 Bean 生命周期" },
+                        "subtitle": { "type": "string", "example": "从入门到能动手" },
+                        "status": { "type": "string", "description": "LessonStatus", "example": "DONE" },
+                        "version": { "type": "integer", "example": 1 },
+                        "outputFormat": { "type": "string", "example": "HTML" },
+                        "outputLanguage": { "type": "string", "example": "zh-CN" },
+                        "summary": { "type": "string", "example": "本文讲解 IoC 容器核心概念与 Bean 生命周期。" },
+                        "sectionCount": { "type": "integer", "example": 2 },
+                        "doneSectionCount": { "type": "integer", "example": 2 },
+                        "sourceCount": { "type": "integer", "example": 6 },
+                        "citationCount": { "type": "integer", "example": 9 },
+                        "qualityScore": { "type": "integer", "example": 86 },
+                        "learnStatus": { "type": "string", "example": "READING" },
+                        "readProgress": { "type": "integer", "example": 40 },
+                        "outline": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "seq": { "type": "integer", "example": 1 },
+                              "title": { "type": "string", "example": "什么是 IoC" },
+                              "objective": { "type": "string", "example": "理解控制反转思想" },
+                              "points": { "type": "array", "items": { "type": "string" }, "example": ["依赖注入 vs 主动 new", "容器职责"] },
+                              "needResearch": { "type": "boolean", "example": true },
+                              "estWords": { "type": "integer", "example": 1200 }
+                            }
+                          }
+                        },
+                        "sections": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": { "type": "integer", "format": "int64", "example": 71 },
+                              "seq": { "type": "integer", "example": 1 },
+                              "title": { "type": "string", "example": "什么是 IoC" },
+                              "status": { "type": "string", "description": "PENDING / RESEARCHING / GENERATING / REVIEWING / DONE / FAILED / SKIPPED", "example": "DONE" },
+                              "version": { "type": "integer", "example": 1 },
+                              "sectionType": { "type": "string", "example": "NORMAL" },
+                              "objective": { "type": "string", "example": "理解控制反转思想" },
+                              "contentMd": { "type": "string", "example": "控制反转（IoC）是指…… [S1]" },
+                              "contentHtml": { "type": "string", "example": "<p>控制反转（IoC）是指…… <sup data-ref=\"1\">[1]</sup></p>" },
+                              "summaryMd": { "type": "string", "description": "速读摘要（Markdown），未生成为 null", "example": null, "nullable": true },
+                              "citations": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "index": { "type": "integer", "description": "章节内引用序号，1 对应正文 [S1]", "example": 1 },
+                                    "sourceId": { "type": "integer", "format": "int64", "example": 9001 },
+                                    "kbId": { "type": "integer", "format": "int64", "example": 14 },
+                                    "chunkId": { "type": "integer", "format": "int64", "example": 3301 },
+                                    "docId": { "type": "integer", "format": "int64", "example": 101 },
+                                    "docName": { "type": "string", "example": "spring-framework-reference.pdf" },
+                                    "quote": { "type": "string", "example": "IoC 容器负责实例化、配置和组装 Bean……" },
+                                    "locator": { "type": "string", "example": "p.42" },
+                                    "relevance": { "type": "number", "format": "double", "example": 0.92 },
+                                    "authorityLevel": { "type": "integer", "example": 3 },
+                                    "sourceType": { "type": "string", "description": "KB_CHUNK / WEB 等", "example": "KB_CHUNK" },
+                                    "url": { "type": "string", "example": null, "nullable": true, "description": "网页来源原始链接，KB 来源为空" },
+                                    "domain": { "type": "string", "example": null, "nullable": true },
+                                    "publishedAt": { "type": "string", "example": null, "nullable": true },
+                                    "snapshotKey": { "type": "string", "description": "原文快照对象 Key，存在时可请求预签名链接查看", "example": null, "nullable": true },
+                                    "fetchedAt": { "type": "string", "example": "2026-12-14 10:30:00", "nullable": true }
+                                  }
+                                }
+                              },
+                              "error": { "type": "string", "example": null, "nullable": true }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      },
+      "delete": {
+        "tags": ["讲解文档"],
+        "summary": "删除讲解文档",
+        "description": "逻辑删除文档（P2 路线下该课时将回到可生成状态）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除成功（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/outline": {
+      "post": {
+        "tags": ["讲解文档"],
+        "summary": "生成大纲（异步 OUTLINE 任务）",
+        "description": "为文档触发大纲生成任务（jobType=OUTLINE）。P2 链路中大纲完成后自动确认并投递全文生成；P0/P1 链路需人工编辑并确认大纲后再启动全文生成。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已提交",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已提交" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "jobId": { "type": "integer", "format": "int64", "description": "大纲生成任务 ID，用于轮询", "example": 320 }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      },
+      "put": {
+        "tags": ["讲解文档"],
+        "summary": "保存用户编辑后的大纲",
+        "description": "整体替换大纲章节（sections 不能为空）。保存后需调用确认大纲接口进入全文生成。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["sections"],
+                "properties": {
+                  "sections": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "seq": { "type": "integer", "example": 1 },
+                        "title": { "type": "string", "example": "什么是 IoC" },
+                        "objective": { "type": "string", "example": "理解控制反转思想" },
+                        "points": { "type": "array", "items": { "type": "string" }, "example": ["依赖注入 vs 主动 new", "容器职责"] },
+                        "needResearch": { "type": "boolean", "description": "该章是否需要权威资料检索", "example": true },
+                        "estWords": { "type": "integer", "description": "预计字数", "example": 1200 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已保存，返回文档视图（含最新 outline）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已保存" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 61 },
+                        "status": { "type": "string", "example": "OUTLINE_READY" },
+                        "sectionCount": { "type": "integer", "example": 2 }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "大纲章节为空等参数错误" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/confirm": {
+      "post": {
+        "tags": ["讲解文档"],
+        "summary": "确认大纲",
+        "description": "确认当前大纲（确认门禁），之后才能启动全文生成。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已确认（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已确认" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/generate": {
+      "post": {
+        "tags": ["讲解文档"],
+        "summary": "启动全文生成（异步 LESSON 任务）",
+        "description": "确认大纲后按章节启动全文生成（异步分步：检索→生成→审校→渲染）。可传 tokenBudget 控制预算（服务端按配置上限截断，默认 200000 / 上限 400000）；idempotencyKey 用于幂等提交。生成中文档状态流转 GENERATING→REVIEWING→RENDERING→DONE/PARTIAL/FAILED。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tokenBudget": { "type": "integer", "format": "int64", "description": "生成 token 预算，服务端按上限截断", "example": 200000 },
+                  "idempotencyKey": { "type": "string", "description": "幂等键", "example": "lesson-61-gen-v1" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已提交",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已提交" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "jobId": { "type": "integer", "format": "int64", "description": "全文生成任务 ID，用于轮询", "example": 330 }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/sections": {
+      "get": {
+        "tags": ["讲解文档"],
+        "summary": "章节列表（可指定历史版本）",
+        "description": "返回当前版本（或指定 version）全部章节视图，按 seq 排序。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 },
+          { "name": "version", "in": "query", "required": false, "schema": { "type": "integer", "format": "int32" }, "description": "可选：历史版本号，缺省为当前版本", "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "章节视图数组（元素结构同文档详情中的 sections）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer", "format": "int64", "example": 71 },
+                          "seq": { "type": "integer", "example": 1 },
+                          "title": { "type": "string", "example": "什么是 IoC" },
+                          "status": { "type": "string", "example": "DONE" },
+                          "version": { "type": "integer", "example": 1 },
+                          "sectionType": { "type": "string", "example": "NORMAL", "description": "SUPPLEMENT 表示课中问答沉淀的补充章节" },
+                          "contentMd": { "type": "string", "example": "控制反转（IoC）是指…… [S1]" },
+                          "contentHtml": { "type": "string", "example": "<p>控制反转（IoC）是指……</p>" },
+                          "summaryMd": { "type": "string", "example": null, "nullable": true },
+                          "citations": { "type": "array", "items": { "type": "object" }, "example": [] },
+                          "error": { "type": "string", "example": null, "nullable": true }
+                        }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/sections/{seq}": {
+      "get": {
+        "tags": ["讲解文档"],
+        "summary": "单章详情（分章阅读）",
+        "description": "返回指定序号章节的正文与引用，用于分章阅读页。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 },
+          { "name": "seq", "in": "path", "required": true, "schema": { "type": "integer", "format": "int32" }, "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "章节视图",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 71 },
+                        "seq": { "type": "integer", "example": 1 },
+                        "title": { "type": "string", "example": "什么是 IoC" },
+                        "status": { "type": "string", "example": "DONE" },
+                        "version": { "type": "integer", "example": 1 },
+                        "sectionType": { "type": "string", "example": "NORMAL" },
+                        "objective": { "type": "string", "example": "理解控制反转思想" },
+                        "contentMd": { "type": "string", "example": "控制反转（IoC）是指…… [S1]" },
+                        "contentHtml": { "type": "string", "example": "<p>控制反转（IoC）是指……</p>" },
+                        "summaryMd": { "type": "string", "example": null, "nullable": true },
+                        "citations": { "type": "array", "items": { "type": "object" }, "example": [] },
+                        "error": { "type": "string", "example": null, "nullable": true }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/sections/{seq}/regenerate": {
+      "post": {
+        "tags": ["讲解文档"],
+        "summary": "单章重生成（异步，版本 +1）",
+        "description": "对指定章节重新生成：新版本号 = 当前版本 + 1，其余章节复制到新版本（版本隔离，历史版本可回看）。文档当前状态不允许重生成时报 1454。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 },
+          { "name": "seq", "in": "path", "required": true, "schema": { "type": "integer", "format": "int32" }, "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已提交",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已提交" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "jobId": { "type": "integer", "format": "int64", "description": "单章重生成任务 ID（SECTION_REGENERATE）", "example": 340 }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/sections/{seq}/summary": {
+      "post": {
+        "tags": ["讲解文档"],
+        "summary": "生成章节速读摘要（三档讲解·速读档）",
+        "description": "为指定章节生成速读摘要（惰性 LLM 生成并落库，已存在则直接返回）。前置条件：文档状态为 DONE/PARTIAL，否则 1422；章节不存在报 1423。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 },
+          { "name": "seq", "in": "path", "required": true, "schema": { "type": "integer", "format": "int32" }, "example": 1 }
+        ],
+        "responses": {
+          "200": {
+            "description": "速读摘要已生成",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "速读摘要已生成" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "seq": { "type": "integer", "example": 1 },
+                        "summaryMd": { "type": "string", "example": "- IoC = 对象创建与装配交给容器\n- 三种注入方式：构造器/Setter/字段\n- [S1] 官方文档建议构造器注入" }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/html": {
+      "get": {
+        "tags": ["讲解文档"],
+        "summary": "渲染后的整篇 HTML（安全加固）",
+        "description": "返回渲染后的整篇 HTML（text/html;charset=UTF-8）。响应头带 X-Content-Type-Options: nosniff 与 Content-Security-Policy（default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'），防嗅探并兜底拦截内联脚本与外站资源。可直接 iframe/新窗口打开阅读。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "responses": {
+          "200": {
+            "description": "整篇 HTML 内容",
+            "content": {
+              "text/html": {
+                "schema": { "type": "string", "example": "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><title>IoC 容器与 Bean 生命周期</title></head><body><h1>什么是 IoC</h1><p>控制反转（IoC）是指……</p></body></html>" }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/export": {
+      "get": {
+        "tags": ["讲解文档"],
+        "summary": "导出文档（P3：html / md / pdf，附件下载）",
+        "description": "按 format 导出并以附件下载（Content-Disposition: attachment；文件名按 RFC 5987 编码，支持中文）。format 仅支持 html / md / pdf。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 },
+          { "name": "format", "in": "query", "required": true, "schema": { "type": "string", "enum": ["html", "md", "pdf"] }, "description": "导出格式", "example": "pdf" }
+        ],
+        "responses": {
+          "200": {
+            "description": "文件二进制流（附件下载）",
+            "content": {
+              "application/octet-stream": {
+                "schema": { "type": "string", "format": "binary" }
+              }
+            }
+          },
+          "400": { "description": "format 非法" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/progress": {
+      "put": {
+        "tags": ["讲解文档"],
+        "summary": "阅读进度上报（P1 完整 UI，P0 已可用）",
+        "description": "上报当前文档的阅读进度（0-100），completed 表示是否读完；同时更新 learnStatus 与 lastReadAt。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "progress": { "type": "integer", "minimum": 0, "maximum": 100, "description": "阅读进度百分比", "example": 40 },
+                  "completed": { "type": "boolean", "description": "是否读完", "example": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "上报成功（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "progress 超出 0-100" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/sources/{sourceId}/snapshot-url": {
+      "get": {
+        "tags": ["讲解文档"],
+        "summary": "来源面板：签发原文快照短时效预签名链接",
+        "description": "仅限本文档引用过的来源；来源无原文快照（snapshotKey 为空）或未被引用时报参数错误。返回的 url 为短时效预签名链接。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 },
+          { "name": "sourceId", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 9001 }
+        ],
+        "responses": {
+          "200": {
+            "description": "预签名链接",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "url": { "type": "string", "example": "http://localhost:9000/wisebase-teach/snapshot/xxx.pdf?X-Amz-Expires=300&X-Amz-Signature=..." }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/summaries/missing": {
+      "get": {
+        "tags": ["讲解文档"],
+        "summary": "当前版本缺失速读摘要的章节序号列表",
+        "description": "返回当前版本中状态为 DONE 但 summaryMd 为空的章节 seq 列表，前端据此批量调速读摘要接口并展示进度。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "responses": {
+          "200": {
+            "description": "章节序号数组",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": { "type": "array", "items": { "type": "integer" }, "example": [2, 5] },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/refresh-check": {
+      "get": {
+        "tags": ["讲解文档"],
+        "summary": "增量更新提醒（P3）",
+        "description": "检查文档引用的网页（WEB）来源抓取时间是否超过时效阈值，超时来源返回详情与引用章节定位，提醒用户重新生成。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "responses": {
+          "200": {
+            "description": "检查结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "stale": { "type": "boolean", "description": "是否有过期来源", "example": true },
+                        "staleCount": { "type": "integer", "example": 1 },
+                        "staleDays": { "type": "integer", "description": "阈值天数", "example": 7 },
+                        "sources": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "sourceId": { "type": "integer", "format": "int64", "example": 9002 },
+                              "docName": { "type": "string", "example": "Spring Boot 3.2 Release Notes" },
+                              "url": { "type": "string", "example": "https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-3.2-Release-Notes" },
+                              "sourceType": { "type": "string", "example": "WEB" },
+                              "fetchedAt": { "type": "string", "example": "2026-12-01 09:00:00" },
+                              "daysOld": { "type": "integer", "example": 13 },
+                              "sectionSeqs": { "type": "array", "items": { "type": "integer" }, "description": "引用该来源的章节序号（前端定位用）", "example": [3] }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/messages": {
+      "post": {
+        "tags": ["课中问答（P3·SSE）"],
+        "summary": "课中流式问答（SSE）",
+        "description": "【SSE 接口，响应 Content-Type 为 text/event-stream】就当前文档提问。上下文边界（不跨文档/租户检索）：当前章节正文（≤2000 字，sectionSeq 为空时不限章节）+ 本文档当前版本已引用来源（当前章节引用优先，去重后最多 5 条）+ 最近 3 轮问答。回答中的事实性结论以 [S1] 等序号标注对应 refs 事件中的来源，无资料支撑标注 [通用知识]。\n\n前置条件：文档状态须为 DONE/PARTIAL（否则 1422）；sectionSeq 指定章节不存在时 1423；问题为空或超 1000 字时 400。这些同步段失败时返回普通 JSON 错误（非 SSE 流）。\n\nSSE 事件协议（与 chat 一致）：\n- event: start　data: {\"userMessageId\":123}（USER 消息已落库）\n- event: refs　　data: [{\"index\":1,\"sourceId\":9001,\"docName\":\"spring-framework-reference.pdf\",\"url\":null,\"authorityLevel\":3}, ...]（本轮回答可用资料，空数组表示无引用来源）\n- event: delta　data: {\"text\":\"增量文本\"}（多次）\n- event: done　 data: {\"messageId\":124,\"model\":\"deepseek-ai/DeepSeek-V3\",\"tokenIn\":1800,\"tokenOut\":520,\"latencyMs\":3210}（回答落库后异步发送）\n- event: error　data: {\"message\":\"回答生成失败，请稍后重试\"}（流式失败；USER 消息已落库，可重新提问，不落 ASSISTANT 消息）\n\n注意：done 在异步落库完成后发送，客户端提前断开时可能收不到 done，但已生成部分会兜底落库（重进页面可见）；SSE 连接超时 120 秒。需 Authorization: Bearer {token}。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "讲解文档 ID", "example": 61 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["question"],
+                "properties": {
+                  "question": { "type": "string", "maxLength": 1000, "description": "问题，必填，≤1000 字", "example": "构造器注入和字段注入哪个更好？为什么 Spring 官方推荐构造器注入？" },
+                  "sectionSeq": { "type": "integer", "format": "int32", "description": "提问时所在章节序号（当前版本），为空表示不限章节", "example": 1 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "SSE 流（事件 start → refs → delta* → done / error）",
+            "content": {
+              "text/event-stream": {
+                "schema": { "type": "string", "example": "event:start\ndata:{\"userMessageId\":123}\n\nevent:refs\ndata:[{\"index\":1,\"sourceId\":9001,\"docName\":\"spring-framework-reference.pdf\",\"url\":null,\"authorityLevel\":3}]\n\nevent:delta\ndata:{\"text\":\"推荐构造器注入。\"}\n\nevent:delta\ndata:{\"text\":\"因为它能保证依赖不可变且必需 [S1]。\"}\n\nevent:done\ndata:{\"messageId\":124,\"model\":\"deepseek-ai/DeepSeek-V3\",\"tokenIn\":1800,\"tokenOut\":520,\"latencyMs\":3210}" }
+              }
+            }
+          },
+          "400": { "description": "参数校验失败（question 为空/超 1000 字）" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      },
+      "get": {
+        "tags": ["课中问答（P3·SSE）"],
+        "summary": "问答历史（按时间正序，最多 200 条）",
+        "description": "返回本文档课中问答历史消息（USER/ASSISTANT），按时间正序最多 200 条；ASSISTANT 消息含引用 refs 与点赞点踩状态。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "responses": {
+          "200": {
+            "description": "消息列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer", "format": "int64", "example": 124 },
+                          "role": { "type": "string", "description": "USER / ASSISTANT", "example": "ASSISTANT" },
+                          "sectionId": { "type": "integer", "format": "int64", "example": 71, "nullable": true },
+                          "content": { "type": "string", "example": "推荐构造器注入，因为它能保证依赖不可变且必需 [S1]。" },
+                          "refs": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "index": { "type": "integer", "description": "资料序号，对应回答中的 [Sn]", "example": 1 },
+                                "sourceId": { "type": "integer", "format": "int64", "example": 9001 },
+                                "docName": { "type": "string", "example": "spring-framework-reference.pdf" },
+                                "url": { "type": "string", "example": null, "nullable": true },
+                                "authorityLevel": { "type": "integer", "example": 3 }
+                              }
+                            }
+                          },
+                          "model": { "type": "string", "example": "deepseek-ai/DeepSeek-V3" },
+                          "tokenIn": { "type": "integer", "example": 1800 },
+                          "tokenOut": { "type": "integer", "example": 520 },
+                          "latencyMs": { "type": "integer", "example": 3210 },
+                          "feedback": { "type": "integer", "description": "1 赞 / -1 踩 / null 未反馈", "example": 1 },
+                          "createTime": { "type": "string", "example": "2026-12-14 11:20:00" }
+                        }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/messages/{messageId}/feedback": {
+      "post": {
+        "tags": ["课中问答（P3·SSE）"],
+        "summary": "对回答点赞/点踩",
+        "description": "仅允许对本文档的 ASSISTANT 消息反馈：feedback=1 点赞 / -1 点踩，其他值报 400。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 },
+          { "name": "messageId", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "回答消息 ID（ASSISTANT）", "example": 124 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["feedback"],
+                "properties": {
+                  "feedback": { "type": "integer", "enum": [1, -1], "description": "1 点赞 / -1 点踩", "example": 1 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "反馈成功（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "feedback 非 1/-1、消息不存在或非 ASSISTANT 消息" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/supplements": {
+      "post": {
+        "tags": ["课中问答（P3·SSE）"],
+        "summary": "把一条问答沉淀为文档末尾补充章节（版本 +1）",
+        "description": "把指定 ASSISTANT 回答（及其前置问题）追加为文档末尾的 SUPPLEMENT 章节（seq = 现有最大 seq + 1，状态 DONE）：新版本 = 当前版本 + 1，其余章节整体复制到新版本（版本隔离）；引用按回答中实际出现的 [Sn] 白名单回填到新章节。前置条件：文档不处于 GENERATING/REVIEWING/RENDERING（否则 1422）、文档已有正文、消息存在且为非空 ASSISTANT 回答。同一文档同时只允许一次沉淀（Redis 锁，重复调用报 1422「该文档正在沉淀中」）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["messageId"],
+                "properties": {
+                  "messageId": { "type": "integer", "format": "int64", "description": "要沉淀的 ASSISTANT 消息 ID", "example": 124 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已沉淀为补充章节",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已沉淀为补充章节" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "lessonId": { "type": "integer", "format": "int64", "example": 61 },
+                        "version": { "type": "integer", "description": "沉淀后的新版本号", "example": 2 },
+                        "sectionId": { "type": "integer", "format": "int64", "description": "新章节 ID", "example": 75 },
+                        "seq": { "type": "integer", "description": "新章节序号（原最大 seq + 1）", "example": 3 }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "回答不存在或内容为空" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/quizzes": {
+      "post": {
+        "tags": ["随堂测验（P3）"],
+        "summary": "生成随堂测验（同步 LLM，3-5 题）",
+        "description": "基于文档（全文或指定章节）同步生成测验（3-5 题）。题型 SINGLE/MULTI/SHORT/CODE；返回的 QuizVO 不含答案与解析（防止提交前泄露）。refs 为出题来源列表，题目解析中的 [Sn] 与此列表对应。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sectionSeq": { "type": "integer", "format": "int32", "description": "出题范围章节序号（当前版本），为空表示全文出题", "example": 1 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "测验已生成",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "测验已生成" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 81 },
+                        "lessonId": { "type": "integer", "format": "int64", "example": 61 },
+                        "sectionId": { "type": "integer", "format": "int64", "example": 71, "nullable": true },
+                        "sectionSeq": { "type": "integer", "description": "出题范围章节序号，全文测验为 null", "example": 1 },
+                        "status": { "type": "string", "example": "GENERATED" },
+                        "questions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": { "type": "integer", "format": "int64", "example": 811 },
+                              "seq": { "type": "integer", "example": 1 },
+                              "questionType": { "type": "string", "description": "SINGLE / MULTI / SHORT / CODE", "example": "SINGLE" },
+                              "stem": { "type": "string", "example": "Spring 官方推荐使用哪种依赖注入方式？" },
+                              "options": { "type": "array", "items": { "type": "string" }, "example": ["A. 字段注入", "B. 构造器注入", "C. Setter 注入", "D. JNDI 查找"], "description": "选项数组，简答/代码题为 null" },
+                              "answer": { "type": "string", "description": "参考答案（仅判分结果中返回）", "example": null, "nullable": true },
+                              "explain": { "type": "string", "description": "解析，可含 [Sn]（仅判分结果中返回）", "example": null, "nullable": true },
+                              "correct": { "type": "boolean", "description": "判分结果：简答/代码题为 null", "example": null, "nullable": true },
+                              "userAnswer": { "type": "string", "description": "用户提交的答案（仅判分结果中返回）", "example": null, "nullable": true }
+                            }
+                          }
+                        },
+                        "refs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "index": { "type": "integer", "example": 1 },
+                              "sourceId": { "type": "integer", "format": "int64", "example": 9001 },
+                              "docName": { "type": "string", "example": "spring-framework-reference.pdf" },
+                              "url": { "type": "string", "example": null, "nullable": true },
+                              "authorityLevel": { "type": "integer", "example": 3 }
+                            }
+                          }
+                        },
+                        "createTime": { "type": "string", "example": "2026-12-14 11:30:00" }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/quizzes/latest": {
+      "get": {
+        "tags": ["随堂测验（P3）"],
+        "summary": "最近一次测验（不含答案与解析）",
+        "description": "返回本文档最近一次生成的测验（题目不含答案与解析），结构同生成接口返回。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 }
+        ],
+        "responses": {
+          "200": {
+            "description": "最近一次测验（结构同生成返回；无测验时 data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "format": "int64", "example": 81 },
+                        "lessonId": { "type": "integer", "format": "int64", "example": 61 },
+                        "status": { "type": "string", "example": "GENERATED" },
+                        "questions": { "type": "array", "items": { "type": "object" }, "example": [] }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/lessons/{id}/quizzes/{quizId}/answers": {
+      "post": {
+        "tags": ["随堂测验（P3）"],
+        "summary": "提交答案并判分",
+        "description": "提交测验答案：选择题（SINGLE/MULTI）自动判分并给出得分（0-100 正确率）；简答/代码题（SHORT/CODE）无法自动判分，correct 为 null 并返回参考答案与解析（解析可含 [Sn] 来源序号）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 61 },
+          { "name": "quizId", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 81 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["answers"],
+                "properties": {
+                  "answers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["seq", "answer"],
+                      "properties": {
+                        "seq": { "type": "integer", "description": "题号", "example": 1 },
+                        "answer": { "type": "string", "description": "答案（多选为选项字母组合，如 AB）", "example": "B" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "判分结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "quizId": { "type": "integer", "format": "int64", "example": 81 },
+                        "objectiveTotal": { "type": "integer", "description": "客观题总数（SINGLE/MULTI）", "example": 3 },
+                        "correctCount": { "type": "integer", "description": "客观题答对数", "example": 2 },
+                        "score": { "type": "integer", "description": "得分（0-100，客观题正确率；无客观题时为 null）", "example": 67 },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "seq": { "type": "integer", "example": 1 },
+                              "questionType": { "type": "string", "example": "SINGLE" },
+                              "stem": { "type": "string", "example": "Spring 官方推荐使用哪种依赖注入方式？" },
+                              "userAnswer": { "type": "string", "example": "B" },
+                              "answer": { "type": "string", "description": "参考答案", "example": "B" },
+                              "explain": { "type": "string", "description": "解析，可含 [Sn] 来源序号", "example": "构造器注入保证依赖不可变与必需 [S1]。" },
+                              "correct": { "type": "boolean", "description": "true 正确 / false 错误 / null 无法自动判分", "example": true }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "答案列表为空等参数错误" },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/jobs/{id}": {
+      "get": {
+        "tags": ["生成任务"],
+        "summary": "任务详情（进度轮询）",
+        "description": "轮询异步生成任务：status（QUEUED/RUNNING/DONE/PARTIAL/FAILED/CANCELED）、phase（OUTLINE/PLAN/RESEARCH/GENERATE/REVIEW/RENDER/EXPORT）、progress 与分步明细 steps（每章一步）。大纲/路线/全文/单章重生成接口返回的 jobId 均用本接口轮询。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "任务 ID（jobId）", "example": 330 }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "操作成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "jobId": { "type": "integer", "format": "int64", "example": 330 },
+                        "jobType": { "type": "string", "description": "OUTLINE / PLAN / LESSON / SECTION_REGENERATE / LESSON_REGENERATE / EXPORT", "example": "LESSON" },
+                        "status": { "type": "string", "description": "QUEUED / RUNNING / DONE / PARTIAL / FAILED / CANCELED", "example": "RUNNING" },
+                        "phase": { "type": "string", "description": "OUTLINE / PLAN / RESEARCH / GENERATE / REVIEW / RENDER / EXPORT", "example": "GENERATE" },
+                        "progress": { "type": "integer", "description": "总进度百分比", "example": 40 },
+                        "totalSteps": { "type": "integer", "example": 5 },
+                        "doneSteps": { "type": "integer", "example": 2 },
+                        "failedSteps": { "type": "integer", "example": 0 },
+                        "tokenUsed": { "type": "integer", "format": "int64", "example": 53000 },
+                        "tokenBudget": { "type": "integer", "format": "int64", "example": 200000 },
+                        "error": { "type": "string", "example": null, "nullable": true },
+                        "steps": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "seq": { "type": "integer", "example": 1 },
+                              "type": { "type": "string", "description": "步骤类型（StepType，如 RESEARCH/GENERATE）", "example": "GENERATE" },
+                              "refId": { "type": "integer", "format": "int64", "description": "关联对象 ID（如章节/课时 ID）", "example": 71 },
+                              "title": { "type": "string", "example": "第 1 章：什么是 IoC" },
+                              "status": { "type": "string", "example": "DONE" },
+                              "costMs": { "type": "integer", "example": 21000 },
+                              "tokenUsed": { "type": "integer", "format": "int64", "example": 12000 },
+                              "error": { "type": "string", "example": null, "nullable": true }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/jobs/{id}/cancel": {
+      "post": {
+        "tags": ["生成任务"],
+        "summary": "取消运行中的任务",
+        "description": "取消 QUEUED/RUNNING 状态的任务，已完成步骤保留（最终状态可能为 CANCELED/PARTIAL）。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 330 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已取消（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已取消" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    },
+    "/api/teach/jobs/{id}/retry": {
+      "post": {
+        "tags": ["生成任务"],
+        "summary": "重新提交失败步骤",
+        "description": "对失败（FAILED/PARTIAL）的任务重新提交其失败步骤，已完成步骤不重复执行；非终态任务重试报 1432。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" }, "example": 330 }
+        ],
+        "responses": {
+          "200": {
+            "description": "已重新提交失败步骤（data 为 null）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "message": { "type": "string", "example": "已重新提交失败步骤" },
+                    "data": { "type": "string", "example": null, "nullable": true },
+                    "success": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "未登录或 token 过期" }
+        }
+      }
+    }
+  }
+}
