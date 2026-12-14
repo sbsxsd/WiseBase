@@ -550,7 +550,25 @@ wisebase:
 - **可靠性**：Redis 分布式锁防多实例重复生成（锁降级可用）、当天已生成则幂等跳过（force 才覆盖）、
   Token 先原子预留后按 usage 校准（与问答计量一致）、单源失败跳过不阻塞
 
+## 前端 E2E（Playwright）
+
+覆盖四条主链路冒烟：登录（auth）、知识库与上传（kb）、SSE 流式问答（chat）、教学目标澄清（teach，依赖 LLM 默认跳过）。
+设计原则：**后端栈未启动自动整体 skip（不误报）；chat 用例走空库阈值兜底路径，零 Token 成本验证完整 SSE 协议**。
+
+```powershell
+cd wisebase-web
+npm run e2e        # 需后端栈已启动（本地 jar 直跑形态，auth 默认探测 8081）
+npm run e2e:ui     # 调试模式
+# 容器化全栈形态（compose 只暴露 80/8080）：
+#   $env:E2E_BASE_URL="http://localhost"; $env:E2E_AUTH_URL="http://localhost:8080"; npm run e2e
+# 启用教学 LLM 链路：$env:E2E_LLM="1"
+```
+
+CI 接入：`.github/workflows/e2e.yml`（手动 dispatch + 每日北京时间 02:00 定时）——
+拉起 compose 全栈真实部署形态，未配 `SILICONFLOW_API_KEY` secret 时占位符降级、auth/kb/chat 三链路照常执行；
+失败自动归档 Playwright 报告（trace/截图）与各服务日志。
+
 ## 下一步
 1. 检索质量迭代：评测集扩容（50 → 100+）、低分命中与超范围问题的误答率复盘
-2. 前端 E2E：Playwright 覆盖登录、上传、问答、教学四条主链路（当前 CI 仅有 typecheck + build）
-3. 告警通知：接入 Alertmanager（规则已就绪）与通知渠道；MySQL/MinIO 备份恢复演练
+2. E2E 用例加厚：大纲确认→分章生成→阅读器全链路（LLM 真实环境）、上传 UI 交互、告警通知（Alertmanager）与备份恢复演练
+3. ~~前端 E2E 骨架与 CI~~（✅ 已完成：`wisebase-web/e2e` + `.github/workflows/e2e.yml`）

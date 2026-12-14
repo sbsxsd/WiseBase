@@ -1,0 +1,109 @@
+# ============================================================
+# 全栈 E2E（Playwright）
+#
+# 拉起 docker/compose-app.yml 全栈（中间件 + 7 服务 + 前端 Nginx），
+# 在真实部署形态上跑 wisebase-web/e2e 四条主链路冒烟：
+#   - auth 登录链路           （无 LLM 也可跑）
+#   - kb 上传链路             （无 LLM 时文档落 FAILED，断言已兼容）
+#   - chat SSE 问答链路       （空库走阈值兜底，无 LLM 也可跑）
+#   - teach 教学链路          （LLM 驱动，配了 SILICONFLOW_API_KEY 才启用）
+#
+# 触发：手动 dispatch + 每日夜间定时（UTC 18:00 = 北京 02:00）。
+# 不挂 push/PR：全栈构建 20 分钟级，不适合阻塞日常流水线。
+# ============================================================
+name: E2E
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 18 * * *"
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: 全栈 E2E（Playwright）
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # CI 专用密钥：全部随机生成；未配 SILICONFLOW_API_KEY secret 时
+      # 用占位符满足 compose 的非空校验，各服务按设计自动降级
+      - name: 生成 docker/.env（CI 专用随机密钥）
+        run: |
+          mkdir -p docker
+          cat > docker/.env <<EOF
+          MYSQL_ROOT_PASSWORD=$(openssl rand -hex 16)
+          WISEBASE_AUTH_SECRET=$(openssl rand -base64 48)
+          WISEBASE_INTERNAL_TOKEN=$(openssl rand -hex 24)
+          ADMIN_API_KEY_SECRET=$(openssl rand -hex 16)
+          SILICONFLOW_API_KEY=${SILICONFLOW_API_KEY:-sk-ci-placeholder-no-llm}
+          AI_BASE_URL=https://api.siliconflow.cn
+          SPRING_PROFILES_ACTIVE=prod
+          EOF
+        env:
+          SILICONFLOW_API_KEY: ${{ secrets.SILICONFLOW_API_KEY }}
+
+      - name: 构建全栈镜像
+        run: docker compose -f docker/compose-app.yml --env-file docker/.env build
+        env:
+          COMPOSE_BAKE: "true"
+
+      - name: 启动全栈并等待健康
+        run: docker compose -f docker/compose-app.yml --env-file docker/.env up -d --wait --wait-timeout 900
+
+      # runner 4C16G 跑全栈偏紧，观测组件不参与 E2E，关掉省内存
+      - name: 关闭可观测性组件（释放内存）
+        run: docker compose -f docker/compose-app.yml --env-file docker/.env stop prometheus grafana
+
+      - name: 栈健康快照（排查用）
+        run: docker compose -f docker/compose-app.yml --env-file docker/.env ps
+
+      - name: 安装 Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: wisebase-web/package-lock.json
+
+      - name: 安装 Playwright
+        working-directory: wisebase-web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      # 容器拓扑：前端在 80（Nginx），API 走网关 8080（auth 8081 不出网）
+      # 配了真实模型 Key 时 E2E_LLM=1，teach 链路随之启用
+      - name: 运行 E2E
+        working-directory: wisebase-web
+        run: npx playwright test
+        env:
+          E2E_BASE_URL: http://localhost
+          E2E_AUTH_URL: http://localhost:8080
+          E2E_LLM: ${{ secrets.SILICONFLOW_API_KEY != '' && '1' || '0' }}
+
+      - name: 失败时导出服务日志
+        if: failure()
+        run: docker compose -f docker/compose-app.yml --env-file docker/.env logs --tail 200 > compose-logs.txt
+
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: wisebase-web/playwright-report
+          retention-days: 7
+
+      - name: 上传服务日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-logs
+          path: compose-logs.txt
+          retention-days: 7
