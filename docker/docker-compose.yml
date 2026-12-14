@@ -3,7 +3,7 @@
 # 停止：docker compose -f docker/docker-compose.yml down
 # 查看：docker compose -f docker/docker-compose.yml ps
 #
-# 说明：MySQL + Redis + RabbitMQ 为 M1 必需；Milvus/ES/MinIO 在 M1 第 2~3 周使用。
+# 说明：MySQL + Redis + RabbitMQ 为 M1 必需；Milvus/ES/RustFS 在 M1 第 2~3 周使用。
 # P1 微服务化起需额外启动 nacos（服务注册发现 + 网关路由依赖它）：
 #   docker compose -f docker/docker-compose.yml up -d mysql redis rabbitmq nacos
 # 内存紧张时可先只启动 mysql/redis/rabbitmq：
@@ -96,21 +96,25 @@ services:
 
   # ============ 以下为 M1 第 2~3 周使用，内存紧张时可暂不启动 ============
 
-  minio:
-    image: minio/minio:latest
-    container_name: wisebase-minio
+  # 对象存储 RustFS（S3 兼容）：MinIO 社区版已于 2026-09 停发公开镜像，
+  # kb 走 MinIO Java SDK 经 S3 协议直连，无需改代码
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: wisebase-rustfs
     restart: unless-stopped
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    command: server /data --console-address ":9001"
+      RUSTFS_ACCESS_KEY: minioadmin
+      RUSTFS_SECRET_KEY: minioadmin
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
     ports:
       - "9000:9000"   # S3 API
       - "9001:9001"   # 控制台 http://localhost:9001
     volumes:
-      - minio-data:/data
+      - rustfs-data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
       interval: 15s
       timeout: 10s
       retries: 5
@@ -145,7 +149,7 @@ services:
       retries: 10
     networks: [wisebase-net]
 
-  # Milvus 依赖 etcd（元数据）与 MinIO（对象存储），Standalone 单机模式
+  # Milvus 依赖 etcd（元数据）；向量数据落本地盘（COMMON_STORAGETYPE=local），不再依赖对象存储
   milvus-etcd:
     image: quay.io/coreos/etcd:v3.5.5
     container_name: wisebase-milvus-etcd
@@ -167,7 +171,7 @@ services:
     command: ["milvus", "run", "standalone"]
     environment:
       ETCD_ENDPOINTS: milvus-etcd:2379
-      MINIO_ADDRESS: minio:9000
+      COMMON_STORAGETYPE: local
     ports:
       - "19530:19530"   # gRPC
       - "9091:9091"     # 健康检查/metrics
@@ -175,7 +179,6 @@ services:
       - milvus-data:/var/lib/milvus
     depends_on:
       - milvus-etcd
-      - minio
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
       interval: 20s
@@ -187,7 +190,7 @@ volumes:
   mysql-data:
   redis-data:
   rabbitmq-data:
-  minio-data:
+  rustfs-data:
   es-data:
   etcd-data:
   milvus-data:

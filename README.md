@@ -28,7 +28,7 @@
 **后端**：Spring Boot 3.4.5 / JDK 17 / MyBatis-Plus 3.5.12 / MySQL 8 / Redis 7 / RabbitMQ 3.13
 **AI 层**：Spring AI 1.0.0（OpenAI 兼容协议接 SiliconFlow）/ BGE-M3（Embedding，1024 维）/ DeepSeek-V3（对话，W4 接入）
 **检索**：Milvus 2.4.5（向量）/ Elasticsearch 8.13.4（BM25 全文，ik 中文分词）
-**其他**：MinIO（对象存储）/ XXL-JOB（定时任务）/ Docker / Nginx
+**其他**：RustFS（对象存储，S3 兼容）/ XXL-JOB（定时任务）/ Docker / Nginx
 
 ## 模块结构
 
@@ -75,7 +75,7 @@ mysql -uroot -p123456 -e "CREATE DATABASE IF NOT EXISTS wisebase DEFAULT CHARACT
 docker build -t wisebase-es:8.13.4 docker/es
 
 # 启动全部中间件
-docker compose -f docker/docker-compose.yml up -d redis rabbitmq minio milvus-etcd milvus elasticsearch
+docker compose -f docker/docker-compose.yml up -d redis rabbitmq rustfs milvus-etcd milvus elasticsearch
 ```
 
 **关于 ES 镜像**：官方 `elasticsearch` 镜像不含任何分词插件，ES 默认分词器对中文是逐字切分
@@ -130,7 +130,7 @@ Docker Hub 直连不通，已在 `C:\Users\<用户名>\.docker\daemon.json` 配�
 | MySQL | localhost:3306 | root / 123456 |
 | Redis | localhost:6379 | 无密码 |
 | RabbitMQ | localhost:5672 / 管理台 http://localhost:15672 | admin / admin |
-| MinIO | localhost:9000 / 控制台 http://localhost:9001 | minioadmin / minioadmin |
+| RustFS | localhost:9000 / 控制台 http://localhost:9001 | minioadmin / minioadmin |
 | Milvus | localhost:19530（gRPC）/ 健康检查 http://localhost:9091/healthz | 无 |
 | Elasticsearch | localhost:9200 | 已关闭安全 |
 
@@ -208,7 +208,7 @@ curl http://localhost:8081/api/auth/me \
 | 服务 | 地址 | 账号 |
 |---|---|---|
 | RabbitMQ 管理台 | http://localhost:15672 | admin / admin |
-| MinIO 控制台 | http://localhost:9001 | minioadmin / minioadmin |
+| RustFS 控制台 | http://localhost:9001 | minioadmin / minioadmin |
 | Elasticsearch | http://localhost:9200 | 无（已关闭安全） |
 
 ## 公共基建说明
@@ -472,7 +472,7 @@ docker compose -f docker/compose-app.yml ps
 #    网关/接口      http://localhost:8080/api/**
 #    Nacos 控制台   http://localhost:8848/nacos
 #    RabbitMQ       http://localhost:15672
-#    MinIO 控制台   http://localhost:9001
+#    RustFS 控制台  http://localhost:9001
 ```
 
 **对外端口**：仅 `web:80` 与 `gateway:8080`；其余服务只在 `wisebase-net` 内部可达。

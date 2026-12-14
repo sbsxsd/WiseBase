@@ -27,9 +27,9 @@ x-backend-env: &backend-env
   RABBITMQ_PORT: "5672"
   RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-admin}
   RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-admin}
-  MINIO_ENDPOINT: http://minio:9000
-  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  MINIO_ENDPOINT: http://rustfs:9000
+  MINIO_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-minioadmin}
+  MINIO_SECRET_KEY: ${RUSTFS_SECRET_KEY:-minioadmin}
   MILVUS_HOST: milvus
   ES_URIS: http://elasticsearch:9200
   # 生产 profile 会校验以下密钥不得为仓库默认值
@@ -112,20 +112,24 @@ services:
       retries: 10
     networks: [wisebase-net]
 
-  minio:
-    image: minio/minio:latest
+  # 对象存储 RustFS（S3 兼容）：MinIO 社区版已于 2026-09 停发公开镜像
+  # （Docker Hub 删库 + quay.io 匿名拉取关闭）；kb 走 MinIO Java SDK 经 S3 协议直连，无需改代码
+  rustfs:
+    image: rustfs/rustfs:latest
     restart: unless-stopped
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
-    command: server /data --console-address ":9001"
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-minioadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-minioadmin}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
     ports:
       - "9000:9000"
       - "9001:9001"
     volumes:
-      - minio-data:/data
+      - rustfs-data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -150,7 +154,8 @@ services:
     command: ["milvus", "run", "standalone"]
     environment:
       ETCD_ENDPOINTS: milvus-etcd:2379
-      MINIO_ADDRESS: minio:9000
+      # 向量数据落本地盘（官方 standalone 单机部署形态），不再依赖对象存储
+      COMMON_STORAGETYPE: local
       TZ: Asia/Shanghai
     ports:
       - "19530:19530"
@@ -160,8 +165,6 @@ services:
     depends_on:
       milvus-etcd:
         condition: service_started
-      minio:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
       interval: 20s
@@ -248,7 +251,7 @@ services:
       mysql: { condition: service_healthy }
       redis: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-      minio: { condition: service_healthy }
+      rustfs: { condition: service_healthy }
       milvus: { condition: service_healthy }
       elasticsearch: { condition: service_healthy }
       nacos: { condition: service_healthy }
@@ -310,7 +313,7 @@ services:
       mysql: { condition: service_healthy }
       redis: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-      minio: { condition: service_healthy }
+      rustfs: { condition: service_healthy }
       nacos: { condition: service_healthy }
       kb: { condition: service_healthy }
     healthcheck:
@@ -404,7 +407,7 @@ volumes:
   mysql-data:
   redis-data:
   rabbitmq-data:
-  minio-data:
+  rustfs-data:
   es-data:
   etcd-data:
   milvus-data:

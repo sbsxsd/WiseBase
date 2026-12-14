@@ -43,6 +43,8 @@ jobs:
           WISEBASE_AUTH_SECRET=$(openssl rand -base64 48)
           WISEBASE_INTERNAL_TOKEN=$(openssl rand -hex 24)
           ADMIN_API_KEY_SECRET=$(openssl rand -hex 16)
+          RUSTFS_ACCESS_KEY=$(openssl rand -hex 16)
+          RUSTFS_SECRET_KEY=$(openssl rand -hex 24)
           SILICONFLOW_API_KEY=${SILICONFLOW_API_KEY:-sk-ci-placeholder-no-llm}
           AI_BASE_URL=https://api.siliconflow.cn
           SPRING_PROFILES_ACTIVE=prod
