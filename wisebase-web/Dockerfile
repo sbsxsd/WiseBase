@@ -19,5 +19,7 @@ COPY --from=build /app/dist /usr/share/nginx/html
 
 EXPOSE 80
 
+# 显式用 127.0.0.1：容器内 localhost 可能优先解析为 ::1（IPv6），
+# 而自定义 nginx.conf 只监听 IPv4，会导致健康检查假失败（compose --wait 判 unhealthy）
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
-    CMD wget -q -O /dev/null http://localhost/ || exit 1
+    CMD wget -q -O /dev/null http://127.0.0.1/ || exit 1
