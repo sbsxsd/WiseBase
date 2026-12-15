@@ -488,6 +488,34 @@ docker compose -f docker/compose-app.yml ps
 **CI**：`.github/workflows/ci.yml` 在 push / PR 时执行后端 `mvn verify`（单测 + Testcontainers 集成测试 + 打包）、
 前端 typecheck + build，并用 Buildx 验证 `gateway` / `kb` 镜像与前端镜像可构建（全量镜像构建留给发布流水线）。
 
+## 运维：告警通知与备份恢复
+
+**告警链路**：Prometheus 规则（9 条：可用性 / 5xx / P95 / LLM 失败率 / 文档管道 / JVM / 连接池）→ Alertmanager（`docker/alertmanager/start.sh` 从环境变量生成运行时配置，密钥不落仓库）→ 通知渠道。
+
+```bash
+# 通知渠道在 docker/.env 配置（全部留空则只进 Alertmanager UI 不外发）：
+#   邮件：ALERT_SMTP_SMARTHOST / ALERT_SMTP_FROM / ALERT_SMTP_USER /
+#         ALERT_SMTP_PASSWORD / ALERT_SMTP_TO（SMTP 587 + STARTTLS）
+#   通用 Webhook：ALERT_WEBHOOK_URL（AM 原生 JSON，对接飞书/钉钉机器人需格式适配器）
+# UI（仅绑本机回环）：http://127.0.0.1:9093
+# 验证：docker compose -f docker/compose-app.yml exec alertmanager amtool check-config /tmp/am/alertmanager.yml
+```
+
+critical 级告警 2 小时重发、warning 4 小时，按 `alertname + job` 分组聚合。
+
+**备份与恢复**：有状态源头只有 **MySQL**（用户/知识库/文档元数据/计量）与 **RustFS**（文档派生对象、teach 快照）；
+Milvus/ES 属可再生数据（重新 ingest + 重建索引即可），不纳入备份。
+
+```bash
+./scripts/backup.sh    # MySQL 全库快照 + RustFS 数据卷打包，各保留最近 7 份
+# 定时（crontab）：0 3 * * * /opt/wisebase/scripts/backup.sh >> /var/log/wisebase-backup.log 2>&1
+
+./scripts/restore.sh backups/mysql-<ts>.sql.gz backups/rustfs-<ts>.tar.gz
+# 恢复演练（建议每月一次）：在测试目录起一套空栈 -> restore.sh -> 核对
+#   1) show databases 与文档/会话条数；2) 任一文档详情可打开、teach 快照可下载；
+#   3) 重新上传一个文档，验证 ingest 管道与混合检索正常
+```
+
 ## 压测与容量基线
 
 压测脚本在 `scripts/loadtest/`（k6），全部经网关访问，同时覆盖 Sentinel、Nacos 路由与下游服务。

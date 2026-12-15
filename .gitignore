@@ -31,6 +31,9 @@ wisebase-web/e2e/.out/
 wisebase-web/test-results/
 wisebase-web/playwright-report/
 
+# 备份产物（scripts/backup.sh 输出，不进仓库）
+backups/
+
 # 本地配置（含密钥，勿提交）；*.example 为模板，需入库
 **/application-local.yml
 **/application-*.local.yml

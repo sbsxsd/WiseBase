@@ -384,6 +384,28 @@ services:
       - prometheus-data:/prometheus
     ports:
       - "9090:9090"
+    depends_on:
+      alertmanager: { condition: service_started }
+    networks: [wisebase-net]
+
+  # Alertmanager 告警出口：通知渠道由 .env 环境变量驱动（邮件/通用 webhook），
+  # 密钥经启动脚本注入运行时配置，不落仓库；UI 仅绑本机回环
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    restart: unless-stopped
+    command: ["sh", "/etc/alertmanager/start.sh"]
+    environment:
+      ALERT_SMTP_SMARTHOST: ${ALERT_SMTP_SMARTHOST:-}
+      ALERT_SMTP_FROM: ${ALERT_SMTP_FROM:-}
+      ALERT_SMTP_USER: ${ALERT_SMTP_USER:-}
+      ALERT_SMTP_PASSWORD: ${ALERT_SMTP_PASSWORD:-}
+      ALERT_SMTP_TO: ${ALERT_SMTP_TO:-}
+      ALERT_SMTP_TLS: ${ALERT_SMTP_TLS:-true}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+    ports:
+      - "127.0.0.1:9093:9093"
     networks: [wisebase-net]
 
   # Grafana：数据源与看板由 provisioning 自动加载（无需手工配置）

@@ -62,7 +62,7 @@ jobs:
 
       # runner 4C16G 跑全栈偏紧，观测组件不参与 E2E，关掉省内存
       - name: 关闭可观测性组件（释放内存）
-        run: docker compose -f docker/compose-app.yml --env-file docker/.env stop prometheus grafana
+        run: docker compose -f docker/compose-app.yml --env-file docker/.env stop prometheus grafana alertmanager
 
       - name: 栈健康快照（排查用）
         run: docker compose -f docker/compose-app.yml --env-file docker/.env ps
